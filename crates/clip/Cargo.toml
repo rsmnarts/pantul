@@ -1,0 +1,11 @@
+[package]
+name = "pantul-clip"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Pantul clipboard: desktop clipboard (arboard) + device routes + two-way sync."
+
+[dependencies]
+arboard.workspace = true

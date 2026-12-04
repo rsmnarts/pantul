@@ -1,0 +1,42 @@
+[package]
+name = "pantul"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Pantul desktop: the Slint app — device picker, video stage, toolbar, tray."
+
+[[bin]]
+name = "pantul"
+path = "src/main.rs"
+
+[dependencies]
+pantul-android = { path = "../../crates/android" }
+pantul-airplay = { path = "../../crates/airplay" }
+pantul-clip = { path = "../../crates/clip" }
+pantul-ios = { path = "../../crates/ios" }
+pantul-rec = { path = "../../crates/rec" }
+rfd = { version = "0.16", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+pantul-core = { path = "../../crates/core" }
+pantul-video = { path = "../../crates/video" }
+log.workspace = true
+raw-window-handle = "0.6"
+slint.workspace = true
+tray-icon.workspace = true
+# Same menu bar crate `tray-icon` already pulls in, used directly here.
+muda = "0.15"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-core-foundation = "0.3"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rfd = { version = "0.16", default-features = false, features = ["xdg-portal", "tokio"] }
+
+[build-dependencies]
+slint-build.workspace = true

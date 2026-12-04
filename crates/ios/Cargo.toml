@@ -1,0 +1,31 @@
+[package]
+name = "pantul-ios"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Pantul iOS: usbmuxd/CoreDevice pairing, tunnel, DisplayService stream, HID control, pasteboard."
+
+[dependencies]
+pantul-video = { path = "../video" }
+log = { workspace = true }
+# Pinned: the iOS service APIs move between point releases.
+jktcp = "0.1.8"
+idevice = { version = "=0.1.68", default-features = false, features = [
+    "usbmuxd",
+    "pair",
+    "rustls",
+    "rustcrypto",
+    "core_device",
+    "core_device_proxy",
+    "display_stream",
+    "rsd",
+    "tunnel_tcp_stack",
+    "cryptexd",
+] }
+plist = "1"
+uuid = { version = "1", features = ["v4"] }
+# `rt-multi-thread`: a long-lived mirror session has to keep running after
+# `start_session` returns (see `session::runtime`).
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "time", "macros"] }

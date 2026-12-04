@@ -1,0 +1,12 @@
+[package]
+name = "pantul-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Pantul sound output: portable jitter buffer + platform sink (cpal in Phase 1)."
+
+[dependencies]
+log = { workspace = true }
+cpal = "0.15"

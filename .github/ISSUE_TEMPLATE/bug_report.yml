@@ -1,0 +1,68 @@
+name: Bug Report
+description: Report a crash, connection failure, decode/render bug, or device-specific quirk
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug! Please remove any personal serial numbers, pairing codes, or clipboard text from logs before posting.
+
+  - type: dropdown
+    id: host_os
+    attributes:
+      label: Desktop OS
+      options:
+        - macOS (Apple Silicon / arm64)
+        - macOS (Intel / x86_64)
+        - Windows 11 (x86_64)
+        - Windows 10 (x86_64)
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Connection Path
+      options:
+        - Android — USB (scrcpy / adb)
+        - Android — Wi-Fi / Wireless Debugging (scrcpy / adb)
+        - iOS — CoreDevice (USB / Tunnel)
+        - iOS — AirPlay Receiver
+        - Synthetic Fixture (PANTUL_FIXTURE)
+        - Launcher / Preferences / UI only
+    validations:
+      required: true
+
+  - type: input
+    id: device_info
+    attributes:
+      label: Phone / Tablet Model & OS Version
+      description: e.g. "POCO 2311DRK48G (Android 16 / HyperOS)" or "iPhone 14 Pro Max (iOS 27.3)"
+      placeholder: Device model and Android / iOS version
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open Pantul and select ...
+        2. Click Connect ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: What Happened vs. What You Expected
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs (RUST_LOG=info or debug)
+      description: Run `RUST_LOG=info cargo run -p pantul` and paste relevant output
+      render: text

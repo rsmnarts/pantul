@@ -1,0 +1,35 @@
+name: Feature Request
+description: Suggest an improvement, new device capability, or platform backend
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What workflow is missing or painful today?
+      placeholder: When mirroring my phone, I want to...
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Behaviour
+      description: Keep it concrete — what should the user see and how should it behave?
+    validations:
+      required: true
+
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Area
+      options:
+        - Android (adb / scrcpy)
+        - iOS (CoreDevice / usbmuxd)
+        - AirPlay Receiver
+        - Video / Audio Backends
+        - Recording / Screenshots / Auto-Shot / Clipboard
+        - Desktop UI / Multi-Device / Packaging
+    validations:
+      required: true

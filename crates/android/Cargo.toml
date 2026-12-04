@@ -1,0 +1,21 @@
+[package]
+name = "pantul-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Pantul Android: ADB host client, scrcpy server session, control, clipboard."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+pantul-core = { path = "../core" }
+pantul-rec = { path = "../rec" }
+pantul-video = { path = "../video" }
+pantul-audio = { path = "../audio" }
+log = { workspace = true }
+dirs = { workspace = true }
+sha2 = "0.10"
+ureq = { version = "2", default-features = false, features = ["tls"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }

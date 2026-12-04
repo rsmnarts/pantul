@@ -1,0 +1,888 @@
+// Pantul UI: a launcher with the device list, and one mirror window per
+// session whose controls float outside the mirrored screen.
+
+// Keyboard focus ring, drawn just outside a control. Only one control can
+// hold focus at a time, so the ring never collides with a neighbour's ring.
+// The caller passes the chip's own size, because a component's root cannot
+// read `parent`.
+component FocusRing inherits Rectangle {
+    in property <length> radius: 10px;
+    in property <length> ring-width: 0px;
+    in property <length> ring-height: 0px;
+    x: -2px;
+    y: -2px;
+    width: root.ring-width + 4px;
+    height: root.ring-height + 4px;
+    border-radius: root.radius + 2px;
+    border-width: 2px;
+    border-color: #e7fffb;
+    background: transparent;
+}
+
+// A stroke-drawn icon in a 16x16 viewbox (crisp at any size).
+component Icon inherits Path {
+    in property <string> d;
+    in property <brush> tint;
+    width: 14px;
+    height: 14px;
+    viewbox-width: 16;
+    viewbox-height: 16;
+    commands: root.d;
+    stroke: root.tint;
+    stroke-width: 1.4px;
+    fill: transparent;
+}
+
+// A floating icon button with a hover tooltip. Sized for comfortable
+// clicking: 42 px square with a 22 px icon. Reachable by Tab, activated by
+// Enter or Space, and named for screen readers by its `tip`.
+component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> name;
+    in property <string> tip;
+    in property <bool> danger;
+    callback action(string);
+
+    width: 42px;
+    height: 42px;
+    border-radius: 10px;
+    background: ta.pressed ? #26343a : (ta.has-hover ? #23232f : #1c1c28);
+    border-width: 1px;
+    border-color: fs.has-focus ? #e7fffb : (ta.has-hover ? #33334a : #262634);
+
+    forward-focus: fs;
+
+    accessible-role: button;
+    accessible-label: root.tip;
+    accessible-action-default => { root.action(root.name); }
+
+    ta := TouchArea {
+        clicked => { root.action(root.name); }
+        mouse-cursor: pointer;
+    }
+
+    fs := FocusScope {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        focus-on-click: true;
+        focus-on-tab-navigation: true;
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.action(root.name);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (fs.has-focus) : FocusRing { radius: root.border-radius; ring-width: root.width; ring-height: root.height; }
+
+    Icon {
+        d: root.icon;
+        tint: root.danger ? #f87171 : (ta.pressed ? #e7fffb : #c8c8d6);
+        width: 22px;
+        height: 22px;
+    }
+
+    Tooltip {
+        text: @markdown("\{root.tip}");
+    }
+
+}
+
+component TabButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked();
+
+    height: 30px;
+    border-radius: 8px;
+    background: root.active ? #233b38 : #1c1c28;
+    border-width: 1px;
+    border-color: fs.has-focus ? #e7fffb : (root.active ? #14b8a6 : #262634);
+
+    forward-focus: fs;
+
+    accessible-role: tab;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.active;
+    accessible-action-default => { root.clicked(); }
+
+    Text {
+        text: root.label;
+        color: root.active ? #e7fffb : #8a8a9a;
+        font-size: 12px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    fs := FocusScope {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        focus-on-click: true;
+        focus-on-tab-navigation: true;
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (fs.has-focus) : FocusRing { radius: root.border-radius; ring-width: root.width; ring-height: root.height; }
+
+    TouchArea {
+        clicked => { root.clicked(); }
+        mouse-cursor: pointer;
+    }
+}
+
+// One selectable device in the launcher list.
+component DeviceRow inherits Rectangle {
+    in property <string> name;
+    in property <string> status;
+    in property <bool> ready;
+    in property <bool> selected;
+    callback clicked();
+
+    height: 38px;
+    border-radius: 9px;
+    background: root.selected ? #233b38 : (ta.has-hover ? #1f1f2b : #1a1a24);
+    border-width: 1px;
+    border-color: fs.has-focus ? #e7fffb : (root.selected ? #14b8a6 : #262634);
+
+    forward-focus: fs;
+
+    // A screen reader hears the device and its state as one label ("POCO, ready").
+    accessible-role: list-item;
+    accessible-label: root.name + ", " + root.status;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
+    accessible-action-default => { root.clicked(); }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+
+        Text {
+            text: root.name;
+            font-size: 13px;
+            color: #e8e8f2;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        Rectangle { accessible-role: none; }
+        Text {
+            text: root.status;
+            font-size: 11px;
+            color: root.ready ? #14b8a6 : #8a8a9a;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    fs := FocusScope {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        focus-on-click: true;
+        focus-on-tab-navigation: true;
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (fs.has-focus) : FocusRing { radius: root.border-radius; ring-width: root.width; ring-height: root.height; }
+
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+        mouse-cursor: pointer;
+    }
+}
+
+component ConnectButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled;
+    callback clicked();
+
+    height: 38px;
+    border-radius: 10px;
+    // Disabled is a state, not a fade: the fill goes quiet and the label stays
+    // readable, so the button never reads as an empty bar.
+    background: root.enabled ? (ta.pressed ? #0d8f81 : #14b8a6) : #1c3532;
+    border-width: 1px;
+    border-color: fs.has-focus ? #e7fffb : transparent;
+
+    forward-focus: fs;
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+
+    Text {
+        text: root.label;
+        color: root.enabled ? #06251f : #7fd8cb;
+        font-size: 14px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    fs := FocusScope {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        focus-on-click: root.enabled;
+        focus-on-tab-navigation: root.enabled;
+        key-pressed(event) => {
+            if ((event.text == Key.Space || event.text == Key.Return) && root.enabled) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (fs.has-focus && root.enabled) : FocusRing {
+        radius: root.border-radius;
+        ring-width: root.width;
+        ring-height: root.height;
+    }
+
+    ta := TouchArea {
+        clicked => { if (root.enabled) { root.clicked(); } }
+        mouse-cursor: pointer;
+    }
+}
+
+// The launcher: pick a platform, choose a device, connect.
+
+// The menu bar: everything a user can reach, in one place. Kept as a plain
+// row of buttons rather than a native menu so the same code works on macOS,
+// Windows and Linux.
+
+export component AppWindow inherits Window {
+    title: "Pantul";
+    preferred-width: 360px;
+    min-width: 320px;
+    background: #13131b;
+
+    in property <string> version;
+    in-out property <int> platform: 0; // 0 = Android, 1 = iPhone / iPad
+    in property <string> status-text;
+    /// Translated labels, set by Rust from the saved language.
+    in property <string> label-android: "Android";
+    in property <string> label-ios: "iPhone / iPad";
+    in property <string> label-connect: "Connect";
+    in property <[string]> device-names;
+    in property <[string]> device-statuses;
+    in property <[bool]> device-ready;
+    in-out property <int> selected: -1;
+    /// The user changed the pairing code; Rust updates `pair-ready`.
+    callback pair-code-edited();
+    in-out property <bool> needs-pair-code: false;
+    in-out property <string> pair-code: "";
+    /// Set by Rust: the code has six digits and can be submitted.
+    in-out property <bool> pair-ready: false;
+    in property <string> label-pair: "Pair";
+    /// True when an output folder is chosen; auto-screenshots need one.
+    in property <bool> output-dir-set: false;
+    /// True while `status-text` is the ordinary "pick a device" hint. Rust
+    /// clears it for errors, so a real failure is never hidden by the list.
+    in property <bool> status-is-hint: true;
+    in property <string> label-preferences: "Preferences";
+    in property <string> label-open-folder: "Open folder";
+    in property <string> label-refresh: "Refresh";
+    in property <string> label-airplay: "AirPlay";
+
+    callback connect-requested();
+    callback refresh-requested();
+    /// The platform tab changed: Rust reloads that platform's device list.
+    callback platform-changed();
+    /// iOS only: start the AirPlay receiver (no Developer Mode needed).
+    callback airplay-requested();
+    /// The user finished typing the pairing code.
+    callback pair-submitted();
+    callback preferences-requested();
+    callback open-folder-requested();
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+
+        // Title row.
+        Rectangle {
+            height: 22px;
+            background: transparent;
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Text {
+                    text: "Pantul";
+                    font-size: 16px;
+                    font-weight: 700;
+                    color: #f2f2f8;
+                    vertical-alignment: center;
+                }
+                Rectangle {}
+                Text {
+                    text: "v" + root.version;
+                    font-size: 10px;
+                    color: #6a6a7a;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // Platform tabs.
+        HorizontalLayout {
+            height: 30px;
+            spacing: 6px;
+
+            TabButton { label: root.label-android; active: root.platform == 0; clicked => {
+                if (root.platform != 0) {
+                    root.platform = 0;
+                    root.selected = -1;
+                    root.platform-changed();
+                }
+            } }
+            TabButton { label: root.label-ios; active: root.platform == 1; clicked => {
+                if (root.platform != 1) {
+                    root.platform = 1;
+                    root.selected = -1;
+                    root.platform-changed();
+                }
+            } }
+        }
+
+        // Device list.
+        // Grows with the device count (38 px rows + 4 px gaps + padding).
+        list := Rectangle {
+            height: root.device-names.length == 0
+                ? 64px
+                : root.device-names.length * 42px + 10px;
+            border-radius: 10px;
+            background: #191924;
+            border-width: 1px;
+            border-color: #262634;
+
+            // Shown whenever the list is empty, or when the message is more
+            // than the usual "pick a device" hint. Hiding it in a populated
+            // list is what let a real error sit behind the rows unseen.
+            if (root.device-names.length == 0
+                || (root.platform == 0 && !root.status-is-hint)) : Rectangle {
+                Text {
+                    text: root.status-text;
+                    color: #8a8a9a;
+                    font-size: 11px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                    x: 10px;
+                    width: parent.width - 20px;
+                }
+            }
+
+            VerticalLayout {
+                padding: 5px;
+                spacing: 4px;
+
+                for name[i] in root.device-names : DeviceRow {
+                    name: name;
+                    status: root.device-statuses[i];
+                    ready: root.device-ready[i];
+                    selected: root.selected == i;
+                    clicked => { root.selected = i; }
+                }
+            }
+        }
+
+        // Pairing code: shown only when the phone is waiting for one.
+        if (root.needs-pair-code) : Rectangle {
+            height: 38px;
+            border-radius: 10px;
+            background: #191924;
+            border-width: 1px;
+            border-color: #262634;
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 4px;
+                spacing: 8px;
+
+                Text {
+                    text: "######";
+                    color: #6a6a7a;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+
+                code := TextInput {
+                    text <=> root.pair-code;
+                    width: 96px;
+                    height: 26px;
+                    font-size: 15px;
+                    color: #f2f2f8;
+                    single-line: true;
+                    input-type: number;
+                    edited => { root.pair-code-edited(); }
+                }
+
+                ConnectButton {
+                    label: root.label-pair;
+                    width: 76px;
+                    enabled: root.pair-ready;
+                    clicked => { root.pair-submitted(); }
+                }
+            }
+            init => { code.focus(); }
+        }
+
+        // Status line: only speaks when there is something to say.
+        Text {
+            text: root.device-names.length == 0 ? root.status-text : "";
+            color: #8a8a9a;
+            font-size: 10px;
+            height: root.device-names.length == 0 ? 0px : 12px;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+
+        // Footer: refresh + connect.
+        HorizontalLayout {
+            height: 38px;
+            spacing: 8px;
+
+            IconButton {
+                width: 38px;
+                height: 38px;
+                name: "refresh";
+                tip: root.label-refresh;
+                action(s) => { root.refresh-requested(); }
+                icon: "M 8 3 A 5 5 0 1 1 4 6 M 4 6 L 6 8 M 4 6 L 2 8";
+            }
+
+            if (root.platform == 1) : IconButton {
+                width: 38px;
+                height: 38px;
+                name: "airplay";
+                tip: root.label-airplay;
+                action(s) => { root.airplay-requested(); }
+                icon: "M 3 12 L 13 12 M 8 5 L 8 9 M 5 8 A 4 4 0 1 0 11 8";
+            }
+
+            ConnectButton {
+                label: root.label-connect;
+                enabled: root.selected >= 0;
+                clicked => { root.connect-requested(); }
+                horizontal-stretch: 1;
+            }
+        }
+    }
+}
+
+// The mirrored screen itself: nothing but the picture. The controls live
+// in a separate floating panel (ControlPanel) next to this window.
+export component MirrorWindow inherits Window {
+    title: "Pantul";
+    preferred-width: 380px;
+    preferred-height: 800px;
+    min-width: 160px;
+    min-height: 120px;
+    background: #000000;
+
+    in property <string> device-label;
+    in property <string> status-text;
+    in-out property <int> capture-width: 0;
+    in-out property <int> capture-height: 0;
+
+    stage := Rectangle {
+        background: #000000;
+        horizontal-stretch: 1;
+        vertical-stretch: 1;
+
+        if (root.capture-width == 0) : Text {
+            text: root.status-text;
+            color: #6a6a7a;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// A rail button: icon plus a visible label, so every control explains itself
+// without a popup (tooltips render inside this window and would clip).
+//
+// Two glyphs being similar no longer matters: the word beside the icon is what
+// the user reads, and it is what a screen reader announces.
+component RailButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> name;
+    in property <string> label;
+    in property <bool> danger;
+    /// Rendered muted when the action cannot work yet (no output folder).
+    /// Muted, not faded: a faded label cannot be read, and these buttons still
+    /// take the user to the setting that fixes them.
+    in property <bool> dim: false;
+    callback action(string);
+
+    width: 116px;
+    height: 28px;
+    border-radius: 7px;
+    // Each button keeps its own chip; only the window behind them is
+    // transparent.
+    background: ta.pressed ? #2e4a46 : (ta.has-hover ? #262634 : #1c1c28);
+    border-width: 1px;
+    border-color: fs.has-focus ? #e7fffb : (ta.has-hover ? #3a3a52 : #262634);
+
+    forward-focus: fs;
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.action(root.name); }
+
+    // Left-packed, so every row shares one icon column and one label column.
+    // Centring the pair made the icon drift left or right per row, which is
+    // what read as ragged.
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 6px;
+        spacing: 7px;
+        alignment: start;
+        cross-axis-alignment: center;
+
+        // Fixed box: the icon never shrinks, so its column stays straight.
+        Icon {
+            d: root.icon;
+            tint: root.danger ? #f87171 : (root.dim ? #8a8a9a : (ta.has-hover ? #ffffff : #d2d2de));
+            width: 16px;
+            height: 16px;
+            accessible-role: none;
+        }
+
+        Text {
+            text: root.label;
+            color: root.danger ? #f87171 : (root.dim ? #8a8a9a : #d2d2de);
+            font-size: 11px;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+            accessible-role: none;
+        }
+    }
+
+    fs := FocusScope {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        focus-on-click: true;
+        focus-on-tab-navigation: true;
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.action(root.name);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (fs.has-focus) : FocusRing { radius: root.border-radius; ring-width: root.width; ring-height: root.height; }
+
+    ta := TouchArea {
+        clicked => {
+            fs.focus();
+            root.action(root.name);
+        }
+        mouse-cursor: pointer;
+    }
+}
+
+// A separator between button groups: full column width, vertically centred.
+component HDivider inherits Rectangle {
+    height: 1px;
+    horizontal-stretch: 1;
+    background: #2e2e40;
+}
+
+// Floating control rail: frameless, always on top, parked to the right of the
+// mirror window and attached to it at the OS level (it follows moves and
+// miniaturizes with the mirror). Every button carries a visible label, so no
+// popup is needed. Navigation sits at the bottom, nearest the user's hand.
+export component ControlPanel inherits Window {
+    title: "Pantul controls";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+
+    /// True while a recording runs: the record button turns red.
+    in property <bool> recording;
+    /// True while auto-screenshots watch for screen changes.
+    in property <bool> auto-shot;
+    /// Whether the source accepts input back (Android and iOS CoreDevice do;
+    /// AirPlay is receive-only).
+    in property <bool> device-control: true;
+    /// True when the controlled device is an iPhone/iPad (hides Android-only
+    /// controls such as scrcpy screen rotation).
+    in property <bool> ios: false;
+    /// Whether screenshots work for this source (a frame we can grab).
+    in property <bool> capture: true;
+    /// Whether recording works: it remuxes the device's own bitstream, which
+    /// needs a scrcpy session and is therefore Android-only.
+    in property <bool> record: true;
+    /// Whether the clipboard can be pushed to the device.
+    in property <bool> clipboard: true;
+    /// Whether an output folder is chosen. Capture writes files, so without
+    /// one these buttons would only produce an error.
+    in property <bool> output-dir-set: false;
+
+    // Translated label for each rail button, so the icon is never the only
+    // thing naming an action. Set by Rust from the saved language.
+    in property <string> label-close: "Close";
+    in property <string> label-rotate: "Rotate";
+    in property <string> label-full: "Fullscreen";
+    in property <string> label-autosize: "Autosize";
+    in property <string> label-record: "Record";
+    in property <string> label-shot: "Shot";
+    in property <string> label-auto-shot: "Auto-shot";
+    in property <string> label-clip: "Clipboard";
+    in property <string> label-sound: "Sound";
+    in property <string> label-vol-up: "Vol up";
+    in property <string> label-vol-down: "Vol down";
+    in property <string> label-power: "Power";
+    in property <string> label-back: "Back";
+    in property <string> label-home: "Home";
+    in property <string> label-recents: "Recents";
+
+    callback toolbar-action(string);
+
+    VerticalLayout {
+        padding: 6px;
+        spacing: 3px;
+        alignment: center;
+
+        // Session + view actions.
+        RailButton { name: "close"; label: root.label-close; danger: true; action(s) => { root.toolbar-action(s); }
+            icon: "M 3 3 L 13 13 M 13 3 L 3 13"; }
+        // Android rotates through scrcpy; iOS has no such command, so the
+        // button would only log a refusal.
+        if (root.device-control && !root.ios) : RailButton { name: "rotate"; label: root.label-rotate; action(s) => { root.toolbar-action(s); }
+            icon: "M 8 3 A 5 5 0 1 0 13 8 M 13 5 L 13 8 L 10 8"; }
+        RailButton { name: "full"; label: root.label-full; action(s) => { root.toolbar-action(s); }
+            icon: "M 2 6 L 2 2 L 6 2 M 10 2 L 14 2 L 14 6 M 14 10 L 14 14 L 10 14 M 6 14 L 2 14 L 2 10"; }
+        if (root.capture) : RailButton { name: "autosize"; label: root.label-autosize; action(s) => { root.toolbar-action(s); }
+            icon: "M 2 5 L 5 5 L 5 2 M 14 5 L 11 5 L 11 2 M 14 11 L 11 11 L 11 14 M 2 11 L 5 11 L 5 14 M 6.5 6.5 L 9.5 6.5 L 9.5 9.5 L 6.5 9.5 Z"; }
+        if (root.capture && root.record) : RailButton { name: "record"; label: root.label-record; danger: root.recording; dim: !root.output-dir-set; action(s) => { root.toolbar-action(s); }
+            // Ring with a centre mark: a circle alone collided with Home and Power.
+            icon: root.recording
+                ? "M 8 3.5 A 4.5 4.5 0 1 0 8 12.5 A 4.5 4.5 0 1 0 8 3.5 M 6 6 L 10 6 L 10 10 L 6 10 Z"
+                : "M 8 3.5 A 4.5 4.5 0 1 0 8 12.5 A 4.5 4.5 0 1 0 8 3.5 M 8 6.5 A 1.5 1.5 0 1 0 8 9.5 A 1.5 1.5 0 1 0 8 6.5"; }
+        if (root.capture) : RailButton { name: "shot"; label: root.label-shot; dim: !root.output-dir-set; action(s) => { root.toolbar-action(s); }
+            // A camera: body, lens and a viewfinder bump, so it reads apart from Clipboard.
+            icon: "M 2 5 L 5 5 L 6 3 L 10 3 L 11 5 L 14 5 L 14 13 L 2 13 Z M 8 6.5 A 2 2 0 1 0 8 10.5 A 2 2 0 1 0 8 6.5"; }
+        // Auto-screenshots: red frame while watching for screen changes.
+        if (root.capture) : RailButton {
+            name: "auto-shot";
+            label: root.label-auto-shot;
+            danger: root.auto-shot;
+            dim: !root.output-dir-set;
+            action(s) => { root.toolbar-action(s); }
+            // A monitor with a change marker, distinct from Clipboard's box.
+            icon: root.auto-shot
+                ? "M 2 3.5 L 14 3.5 L 14 11.5 L 2 11.5 Z M 5 14 L 11 14 M 8 11.5 L 8 14 M 7 6 L 7 9 L 10 9"
+                : "M 2 3.5 L 14 3.5 L 14 11.5 L 2 11.5 Z M 5 14 L 11 14 M 8 11.5 L 8 14 M 4.5 7.5 L 7 7.5 L 8.5 5.5 L 10 9 L 11 7.5";
+        }
+        if (root.clipboard) : RailButton { name: "clip"; label: root.label-clip; action(s) => { root.toolbar-action(s); }
+            icon: "M 6 2 L 10 2 L 10 4 L 6 4 Z M 4 3 L 12 3 L 12 14 L 4 14 Z"; }
+        if (root.capture) : RailButton { name: "sound"; label: root.label-sound; action(s) => { root.toolbar-action(s); }
+            icon: "M 3 6 L 6 6 L 9 3 L 9 13 L 6 10 L 3 10 Z M 11 5 A 4 4 0 0 1 11 11"; }
+
+        if (root.device-control) : HDivider {}
+
+        // Device keys, as they read on each platform.
+        if (root.device-control) : RailButton { name: "vol-up"; label: root.label-vol-up; action(s) => { root.toolbar-action(s); }
+            icon: "M 2 6 L 5 6 L 8 3 L 8 13 L 5 10 L 2 10 Z M 11 5 L 15 5 M 13 3 L 13 7"; }
+        if (root.device-control) : RailButton { name: "vol-down"; label: root.label-vol-down; action(s) => { root.toolbar-action(s); }
+            icon: "M 2 6 L 5 6 L 8 3 L 8 13 L 5 10 L 2 10 Z M 11 5 L 15 5"; }
+        // Android switches the screen off; on iOS the power button is also
+        // the lock/wake button, which is the same idea.
+        if (root.device-control) : RailButton { name: "power"; label: root.label-power; action(s) => { root.toolbar-action(s); }
+            icon: "M 8 2 L 8 8 M 4.7 4.2 A 5 5 0 1 0 11.3 4.2"; }
+
+        Rectangle { vertical-stretch: 1; }
+
+        if (root.device-control) : HDivider {}
+
+        // Navigation, last so it is nearest the user's hand. Both platforms get
+        // the same three buttons; only what they send differs. On iOS, back is
+        // a left-edge swipe, home presses Consumer Menu, and recents
+        // double-presses Consumer Menu to open the app switcher.
+        if (root.device-control) : RailButton { name: "back"; label: root.label-back; action(s) => { root.toolbar-action(s); }
+            icon: "M 11 3 L 4 8 L 11 13 Z"; }
+        if (root.device-control) : RailButton { name: "home"; label: root.label-home; action(s) => { root.toolbar-action(s); }
+            // A house, not a circle: the circle read as Record and Power too.
+            icon: "M 2 7.5 L 8 2.5 L 14 7.5 M 4 7 L 4 13 L 12 13 L 12 7 M 7 13 L 7 9.5 L 9 9.5 L 9 13"; }
+        if (root.device-control) : RailButton { name: "recents"; label: root.label-recents; action(s) => { root.toolbar-action(s); }
+            icon: "M 3.5 3.5 L 12.5 3.5 L 12.5 12.5 L 3.5 12.5 Z"; }
+    }
+}
+
+
+
+
+// Preferences: the settings a user can change. Currently the output folder,
+// which auto-screenshots require before they will start.
+export component PreferencesWindow inherits Window {
+    title: "Pantul Preferences";
+    preferred-width: 420px;
+    min-width: 380px;
+    background: #13131b;
+
+    in property <string> output-dir;
+    /// Empty when the folder has not been chosen yet.
+    in property <bool> output-dir-set;
+    in property <string> status-text;
+    in property <string> label-title: "Preferences";
+    in property <string> label-output: "Screenshot folder";
+    in property <string> label-output-hint: "Recordings and auto-screenshots are saved here.";
+    in property <string> label-choose: "Choose…";
+    in property <string> label-close: "Done";
+
+    callback choose-folder-requested();
+    callback close-requested();
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+
+        Text {
+            text: root.label-title;
+            font-size: 16px;
+            font-weight: 700;
+            color: #f2f2f8;
+            height: 24px;
+            vertical-alignment: center;
+        }
+
+        Rectangle {
+            height: 1px;
+            background: #262634;
+        }
+
+        Text {
+            text: root.label-output;
+            font-size: 12px;
+            font-weight: 700;
+            color: #c8c8d6;
+            height: 18px;
+            vertical-alignment: center;
+        }
+
+        Text {
+            text: root.label-output-hint;
+            font-size: 11px;
+            color: #8a8a9a;
+            height: 16px;
+            vertical-alignment: center;
+        }
+
+        Rectangle {
+            height: 34px;
+            border-radius: 8px;
+            background: #191924;
+            border-width: 1px;
+            border-color: #262634;
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 4px;
+                spacing: 8px;
+
+                Text {
+                    text: root.output-dir-set ? root.output-dir : "—";
+                    color: root.output-dir-set ? #f2f2f8 : #6a6a7a;
+                    font-size: 11px;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+
+                Rectangle { width: 8px; }
+
+                Rectangle {
+                    width: 84px;
+                    height: 26px;
+                    border-radius: 7px;
+                    background: choose.pressed ? #0d8f81 : (choose.has-hover ? #16c2ae : #14b8a6);
+
+                    choose := TouchArea {
+                        clicked => { root.choose-folder-requested(); }
+                        mouse-cursor: pointer;
+                    }
+
+                    Text {
+                        text: root.label-choose;
+                        color: #06251f;
+                        font-size: 11px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        Text {
+            text: root.status-text;
+            font-size: 10px;
+            color: #8a8a9a;
+            height: 14px;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+
+        Rectangle { }
+
+        Rectangle {
+            height: 32px;
+            border-radius: 8px;
+            background: done.pressed ? #1a3f3a : (done.has-hover ? #1f4b45 : #1c3532);
+            width: 92px;
+
+            done := TouchArea {
+                clicked => { root.close-requested(); }
+                mouse-cursor: pointer;
+            }
+
+            Text {
+                text: root.label-close;
+                color: #9ef0e2;
+                font-size: 12px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

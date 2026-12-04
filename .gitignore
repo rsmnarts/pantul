@@ -1,0 +1,7 @@
+/target
+/out
+/dist
+.DS_Store
+*.log
+.commandcode/
+.unslop-anything/

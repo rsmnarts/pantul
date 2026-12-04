@@ -1,0 +1,16 @@
+[package]
+name = "pantul-rec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Pantul recording: MP4 remux of the device bitstream + PNG screenshots."
+
+[dependencies]
+pantul-video = { path = "../video" }
+mp4 = "0.14"
+png.workspace = true
+log.workspace = true
+# Local wall-clock time for folder names; `std` has no time zone support.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
