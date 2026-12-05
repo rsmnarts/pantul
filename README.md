@@ -6,7 +6,7 @@
   </picture>
 </p>
 
-**English** · [Bahasa Indonesia](README.id.md)
+**English** · [Indonesia](README.id.md)
 
 [![CI](https://github.com/rsmnarts/pantul/actions/workflows/ci.yml/badge.svg)](https://github.com/rsmnarts/pantul/actions/workflows/ci.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
@@ -14,7 +14,7 @@
 
 **Your phone's screen on your desktop.** Hardware-decoded Android and iOS screen mirroring for **macOS and Windows** — written in Rust with a native Slint UI, shipped as one small binary with no WebView and zero telemetry.
 
-> *Pantul* comes from Indonesian, meaning **"to reflect"**.
+> _Pantul_ comes from Indonesian, meaning **"to reflect"**.
 
 ---
 
@@ -22,7 +22,7 @@
 
 - **Android over USB & Wi-Fi** — Powered by Google's official `adb` and unmodified `scrcpy-server` (downloaded on first use and verified with pinned SHA-256 checksums). Includes automatic USB-to-Wi-Fi switchover, remembered wireless endpoints, and in-app 6-digit pairing for Android 11+ Wireless Debugging.
 - **iPhone & iPad via two paths**:
-  - **AirPlay Receiver (no Developer Mode required)** — Advertises **Pantul** on your local network so you can mirror straight from iOS *Control Center → Screen Mirroring*.
+  - **AirPlay Receiver (no Developer Mode required)** — Advertises **Pantul** on your local network so you can mirror straight from iOS _Control Center → Screen Mirroring_.
   - **CoreDevice / USB & Tunnel** — Built on `idevice` with pure-Rust cryptography (no C toolchain required on Windows) for device discovery, live PNG screenshots, two-way pasteboard sync, Developer Disk Image mounting, HID control, and CoreDevice media streaming.
 - **Multiple Devices at Once** — Mirror an Android phone and an iPhone (or several phones) side by side, each in its own window with an isolated control rail and automatic screen layout.
 - **Full Input Control** — Mouse/trackpad touch & gestures, keyboard typing and shortcuts, scroll, screen rotation, volume, power, and Android navigation keys.
@@ -35,25 +35,25 @@
 
 Pantul only exposes controls in the side rail that are genuinely supported by the active transport:
 
-| Capability | Android (`scrcpy`) | iOS (`CoreDevice`) | iOS (`AirPlay`) |
-|---|---|---|---|
-| Discovery (USB / Wi-Fi) | ✅ USB + Wi-Fi + mDNS pairing | ✅ USB + Wi-Fi (`usbmuxd`) | ✅ mDNS (`_airplay._tcp`) |
-| Live Video Mirror | ✅ H.264 / HEVC | 🟡 Wired for iOS 27+ (see [`docs/IOS.md`](docs/IOS.md)) | 🟡 Receiver & stage wired (see [`docs/AIRPLAY.md`](docs/AIRPLAY.md)) |
-| Desktop Audio | ✅ Low-latency `cpal` jitter buffer | ➖ Planned | ➖ Video-only receiver |
-| Touch & Keyboard Input | ✅ Full (`scrcpy` control) | ✅ USB HID over CoreDevice | ➖ Receive-only protocol |
-| MP4 Recording (Remux) | ✅ Lossless H.264 remux | ➖ Pending stream capture | ➖ Receive-only |
-| PNG Screenshot | ✅ From presented frame | ✅ Via `screencaptureservice` | ✅ From presented frame |
-| Smart Auto-Screenshot | ✅ Luminance settle detector | ✅ Thumbnail diff + full PNG | ✅ Luminance settle detector |
-| Two-Way Clipboard | ✅ Text (see [vendor notes](docs/FEATURES.md)) | ✅ Text (`pasteboardservice`) | ➖ Receive-only |
+| Capability              | Android (`scrcpy`)                             | iOS (`CoreDevice`)                                      | iOS (`AirPlay`)                                                      |
+| ----------------------- | ---------------------------------------------- | ------------------------------------------------------- | -------------------------------------------------------------------- |
+| Discovery (USB / Wi-Fi) | ✅ USB + Wi-Fi + mDNS pairing                  | ✅ USB + Wi-Fi (`usbmuxd`)                              | ✅ mDNS (`_airplay._tcp`)                                            |
+| Live Video Mirror       | ✅ H.264 / HEVC                                | 🟡 Wired for iOS 27+ (see [`docs/IOS.md`](docs/IOS.md)) | 🟡 Receiver & stage wired (see [`docs/AIRPLAY.md`](docs/AIRPLAY.md)) |
+| Desktop Audio           | ✅ Low-latency `cpal` jitter buffer            | ➖ Planned                                              | ➖ Video-only receiver                                               |
+| Touch & Keyboard Input  | ✅ Full (`scrcpy` control)                     | ✅ USB HID over CoreDevice                              | ➖ Receive-only protocol                                             |
+| MP4 Recording (Remux)   | ✅ Lossless H.264 remux                        | ➖ Pending stream capture                               | ➖ Receive-only                                                      |
+| PNG Screenshot          | ✅ From presented frame                        | ✅ Via `screencaptureservice`                           | ✅ From presented frame                                              |
+| Smart Auto-Screenshot   | ✅ Luminance settle detector                   | ✅ Thumbnail diff + full PNG                            | ✅ Luminance settle detector                                         |
+| Two-Way Clipboard       | ✅ Text (see [vendor notes](docs/FEATURES.md)) | ✅ Text (`pasteboardservice`)                           | ➖ Receive-only                                                      |
 
 ### Desktop Backends
 
-| Layer | macOS | Windows |
-|---|---|---|
-| Hardware Video Decode | `VideoToolbox` | Media Foundation (`MFT`) |
-| Video Stage | Layer-backed `NSView` (`CAMetalLayer`) | Direct3D 11 child `HWND` |
-| Audio Output | CoreAudio (`cpal`) | WASAPI (`cpal`) |
-| Runtime Verification | ✅ Verified on hardware & fixtures | 🟡 Cross-compiled & CI-tested; hardware runtime testing welcome |
+| Layer                 | macOS                                  | Windows                                                         |
+| --------------------- | -------------------------------------- | --------------------------------------------------------------- |
+| Hardware Video Decode | `VideoToolbox`                         | Media Foundation (`MFT`)                                        |
+| Video Stage           | Layer-backed `NSView` (`CAMetalLayer`) | Direct3D 11 child `HWND`                                        |
+| Audio Output          | CoreAudio (`cpal`)                     | WASAPI (`cpal`)                                                 |
+| Runtime Verification  | ✅ Verified on hardware & fixtures     | 🟡 Cross-compiled & CI-tested; hardware runtime testing welcome |
 
 ## Quick Start
 
@@ -62,7 +62,7 @@ Pantul only exposes controls in the side rail that are genuinely supported by th
 - **Rust `stable`** toolchain via [rustup](https://rustup.rs/).
 - **Android**: Nothing else to install. Pantul uses an existing `adb` server if one is already running, or downloads Google's official `platform-tools` and `scrcpy-server` on first Android use (SHA-256 verified before extraction).
 - **iOS (macOS)**: Built-in `usbmuxd` works out of the box for trusted devices and AirPlay. CoreDevice streaming on iOS 17+ requires Xcode's Developer Disk Image (`/Library/Developer/DeveloperDiskImages`).
-- **iOS (Windows)**: Install *Apple Devices* (or iTunes) so `usbmuxd` is available.
+- **iOS (Windows)**: Install _Apple Devices_ (or iTunes) so `usbmuxd` is available.
 
 ### Build & Run
 
@@ -76,11 +76,11 @@ cargo run --release -p pantul
 
 1. **Choose an Output Folder (for Screenshots & Recording)**: Open `Pantul → Preferences` in the menu bar to pick where captures are saved. Pantul never hides captures inside internal app-data folders.
 2. **Android**:
-   - **USB (first time)**: Enable *USB debugging* on your phone and plug it in. Once you tap *Allow*, Pantul automatically switches it to Wi-Fi and remembers the address so you can unplug the cable.
-   - **Cable-free (Android 11+)**: Open *Developer options → Wireless debugging → Pair device with pairing code*. Pantul detects the mDNS pairing service automatically and shows a 6-digit input box right in the launcher.
+   - **USB (first time)**: Enable _USB debugging_ on your phone and plug it in. Once you tap _Allow_, Pantul automatically switches it to Wi-Fi and remembers the address so you can unplug the cable.
+   - **Cable-free (Android 11+)**: Open _Developer options → Wireless debugging → Pair device with pairing code_. Pantul detects the mDNS pairing service automatically and shows a 6-digit input box right in the launcher.
 3. **iPhone / iPad**:
-   - **No Developer Mode**: Switch to the *iPhone* tab, click **AirPlay**, then open *Control Center → Screen Mirroring → Pantul* on your iPhone or iPad.
-   - **USB / CoreDevice**: Plug in your iPhone once and tap *Trust*. Select it in the *iPhone* tab for screenshots, two-way clipboard, and CoreDevice sessions.
+   - **No Developer Mode**: Switch to the _iPhone_ tab, click **AirPlay**, then open _Control Center → Screen Mirroring → Pantul_ on your iPhone or iPad.
+   - **USB / CoreDevice**: Plug in your iPhone once and tap _Trust_. Select it in the _iPhone_ tab for screenshots, two-way clipboard, and CoreDevice sessions.
 
 ### Running Without a Physical Phone
 
@@ -140,7 +140,7 @@ See [`SECURITY.md`](SECURITY.md) for the full trust model and vulnerability repo
 Contributions, bug reports, and real-hardware test results (especially across Windows GPUs, Android OEM ROMs, and iOS versions) are very welcome!
 
 - Read [`CONTRIBUTING.md`](CONTRIBUTING.md) for workflow and PR requirements.
-- Explore [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) for a *"Where Do I Edit?"* codebase map, hardware-free fixture testing, debugging guides, and **Good First Contribution** ideas.
+- Explore [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) for a _"Where Do I Edit?"_ codebase map, hardware-free fixture testing, debugging guides, and **Good First Contribution** ideas.
 - Please follow our [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
 
 ## Inspiration & Acknowledgements

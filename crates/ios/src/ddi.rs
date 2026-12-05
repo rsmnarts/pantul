@@ -22,36 +22,100 @@ pub const SYSTEM_DDI_DIRS: [&str; 3] = [
     "/Applications/Xcode-beta.app/Contents/Developer/Platforms/iPhoneOS.platform/Library/Developer/CoreDevice/DeveloperDiskImages",
 ];
 
+const CRYPTEX_PAYLOAD_KEYS: [&str; 4] = [
+    "Cryptex1,GenericDmg",
+    "Cryptex1,GenericTrustCache",
+    "Cryptex1,CryptexInfoPlist",
+    "Cryptex1,GenericVolume",
+];
+
 fn read_manifest(restore_dir: &Path) -> Option<plist::Dictionary> {
     let bytes = std::fs::read(restore_dir.join("BuildManifest.plist")).ok()?;
     plist::from_bytes(&bytes).ok()
 }
 
-/// True when `restore_dir`'s `BuildManifest.plist` carries any `Cryptex1,*`
-/// payload entries (as opposed to an Xcode <= 26 PDI-only `PersonalizedDMG`
-/// bundle).
-pub fn manifest_has_cryptex_entries(restore_dir: &Path) -> bool {
-    let Some(manifest) = read_manifest(restore_dir) else {
-        return false;
-    };
+fn payload_path(build_identity: &plist::Dictionary, key: &str) -> Option<PathBuf> {
+    build_identity
+        .get("Manifest")
+        .and_then(|m| m.as_dictionary())
+        .and_then(|m| m.get(key))
+        .and_then(|e| e.as_dictionary())
+        .and_then(|e| e.get("Info"))
+        .and_then(|i| i.as_dictionary())
+        .and_then(|i| i.get("Path"))
+        .and_then(|p| p.as_string())
+        .map(PathBuf::from)
+}
+
+fn is_installable_cryptex_identity(identity: &plist::Dictionary) -> bool {
+    let has_nonce_domain = identity
+        .get("Cryptex1,NonceDomain")
+        .and_then(|v| v.as_unsigned_integer())
+        .is_some();
+    has_nonce_domain
+        && CRYPTEX_PAYLOAD_KEYS
+            .iter()
+            .all(|key| payload_path(identity, key).is_some())
+}
+
+/// Selects the Cryptex1 DDI build identity from `BuildManifest.plist`, matching
+/// by `idevice`'s variant suffix first and falling back to structural detection
+/// of the four Cryptex1 DDI payloads so Xcode releases that rename `Variant`
+/// still load while non-DDI manifests are skipped cleanly.
+pub fn select_cryptex_identity(manifest: &plist::Dictionary) -> Option<&plist::Dictionary> {
+    if let Ok(id) = idevice::tss::select_cryptex_build_identity(manifest) {
+        if is_installable_cryptex_identity(id) {
+            return Some(id);
+        }
+    }
     manifest
         .get("BuildIdentities")
         .and_then(|v| v.as_array())
-        .is_some_and(|identities| {
-            identities.iter().any(|id| {
-                id.as_dictionary()
-                    .and_then(|d| d.get("Manifest"))
-                    .and_then(|m| m.as_dictionary())
-                    .is_some_and(|m| m.keys().any(|k| k.starts_with("Cryptex1,")))
-            })
+        .and_then(|identities| {
+            identities
+                .iter()
+                .filter_map(|v| v.as_dictionary())
+                .find(|id| is_installable_cryptex_identity(id))
         })
 }
 
-/// True when `restore_dir` contains a Cryptex1 build identity `idevice` can
-/// personalize and mount through `cryptexd`.
+/// True when `restore_dir` contains an installable Cryptex1 DDI build identity.
 pub fn has_cryptex_identity(restore_dir: &Path) -> bool {
-    read_manifest(restore_dir)
-        .is_some_and(|m| idevice::tss::select_cryptex_build_identity(&m).is_ok())
+    read_manifest(restore_dir).is_some_and(|m| select_cryptex_identity(&m).is_some())
+}
+
+/// Loads the four Cryptex1 DDI payloads from `restore_dir`.
+pub async fn load_cryptex_assets(
+    restore_dir: &Path,
+) -> Result<idevice::services::cryptexd::Cryptex1Assets, String> {
+    let manifest_path = restore_dir.join("BuildManifest.plist");
+    let bytes = tokio::fs::read(&manifest_path)
+        .await
+        .map_err(|e| format!("cannot read {}: {e}", manifest_path.display()))?;
+    let manifest: plist::Dictionary =
+        plist::from_bytes(&bytes).map_err(|e| format!("invalid BuildManifest.plist: {e}"))?;
+    let build_identity = select_cryptex_identity(&manifest)
+        .ok_or_else(|| legacy_pdi_hint(local_ddi_build(restore_dir).as_deref()))?
+        .clone();
+
+    let mut payloads = Vec::with_capacity(CRYPTEX_PAYLOAD_KEYS.len());
+    for key in CRYPTEX_PAYLOAD_KEYS {
+        let rel = payload_path(&build_identity, key)
+            .ok_or_else(|| format!("build manifest has no path for {key}"))?;
+        let full = restore_dir.join(rel);
+        let data = tokio::fs::read(&full)
+            .await
+            .map_err(|e| format!("cannot read {}: {e}", full.display()))?;
+        payloads.push(data);
+    }
+    let mut payloads = payloads.into_iter();
+    Ok(idevice::services::cryptexd::Cryptex1Assets::from_parts(
+        payloads.next().expect("four payloads read above"),
+        payloads.next().expect("four payloads read above"),
+        payloads.next().expect("four payloads read above"),
+        payloads.next().expect("four payloads read above"),
+        build_identity,
+    ))
 }
 
 /// The `Restore` directory of the iOS developer disk image, if present.
@@ -132,9 +196,9 @@ mod tests {
             println!("skipped: no developer disk image on this machine");
             return;
         };
-        if !manifest_has_cryptex_entries(&dir) {
+        if !has_cryptex_identity(&dir) {
             println!(
-                "skipped: local developer disk image at {} (build {:?}) is a pre-Cryptex1 PDI bundle",
+                "skipped: local developer disk image at {} (build {:?}) has no installable Cryptex1 DDI identity",
                 dir.display(),
                 local_ddi_build(&dir)
             );
@@ -144,7 +208,7 @@ mod tests {
             .enable_all()
             .build()
             .expect("runtime");
-        let assets = rt.block_on(idevice::services::cryptexd::Cryptex1Assets::load(&dir));
+        let assets = rt.block_on(load_cryptex_assets(&dir));
         match assets {
             Ok(a) => {
                 assert!(!a.image.is_empty(), "the image payload must not be empty");
@@ -170,17 +234,23 @@ mod tests {
     fn pre_cryptex_pdi_manifest_is_distinguished_from_cryptex_bundle() {
         let base = std::env::temp_dir().join(format!("pantul-ddi-test-{}", std::process::id()));
         let pdi_dir = base.join("pdi").join("Restore");
+        let partial_dir = base.join("partial").join("Restore");
         let cryptex_dir = base.join("cryptex").join("Restore");
+        let renamed_dir = base.join("renamed").join("Restore");
         let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&pdi_dir).unwrap();
-        std::fs::create_dir_all(&cryptex_dir).unwrap();
+        for d in [&pdi_dir, &partial_dir, &cryptex_dir, &renamed_dir] {
+            std::fs::create_dir_all(d).unwrap();
+        }
 
-        let make_manifest = |variant: &str, payload_key: &str| -> Vec<u8> {
+        let make_manifest = |variant: &str, keys: &[&str], with_nonce: bool| -> Vec<u8> {
             let mut manifest_entries = plist::Dictionary::new();
-            manifest_entries.insert(
-                payload_key.into(),
-                plist::Value::Dictionary(plist::Dictionary::new()),
-            );
+            for &key in keys {
+                let mut info = plist::Dictionary::new();
+                info.insert("Path".into(), plist::Value::String(format!("{key}.bin")));
+                let mut entry = plist::Dictionary::new();
+                entry.insert("Info".into(), plist::Value::Dictionary(info));
+                manifest_entries.insert(key.into(), plist::Value::Dictionary(entry));
+            }
             let mut info = plist::Dictionary::new();
             info.insert("Variant".into(), plist::Value::String(variant.into()));
             let mut identity = plist::Dictionary::new();
@@ -189,6 +259,12 @@ mod tests {
                 "Manifest".into(),
                 plist::Value::Dictionary(manifest_entries),
             );
+            if with_nonce {
+                identity.insert(
+                    "Cryptex1,NonceDomain".into(),
+                    plist::Value::Integer(4u64.into()),
+                );
+            }
             let mut root = plist::Dictionary::new();
             root.insert(
                 "BuildIdentities".into(),
@@ -203,23 +279,45 @@ mod tests {
 
         std::fs::write(
             pdi_dir.join("BuildManifest.plist"),
-            make_manifest("Customer iOS Developer PDI", "PersonalizedDMG"),
+            make_manifest("Customer iOS Developer PDI", &["PersonalizedDMG"], false),
+        )
+        .unwrap();
+        std::fs::write(
+            partial_dir.join("BuildManifest.plist"),
+            make_manifest("Customer Cryptex", &["Cryptex1,SystemOS"], false),
         )
         .unwrap();
         std::fs::write(
             cryptex_dir.join("BuildManifest.plist"),
             make_manifest(
                 "iOS Customer Developer Disk Image Cryptex",
-                "Cryptex1,GenericDmg",
+                &CRYPTEX_PAYLOAD_KEYS,
+                true,
             ),
         )
         .unwrap();
+        std::fs::write(
+            renamed_dir.join("BuildManifest.plist"),
+            make_manifest("Customer Developer Cryptex", &CRYPTEX_PAYLOAD_KEYS, true),
+        )
+        .unwrap();
+        for key in CRYPTEX_PAYLOAD_KEYS {
+            std::fs::write(renamed_dir.join(format!("{key}.bin")), b"payload").unwrap();
+        }
 
-        assert!(!manifest_has_cryptex_entries(&pdi_dir));
         assert!(!has_cryptex_identity(&pdi_dir));
-        assert!(manifest_has_cryptex_entries(&cryptex_dir));
+        assert!(!has_cryptex_identity(&partial_dir));
         assert!(has_cryptex_identity(&cryptex_dir));
+        assert!(has_cryptex_identity(&renamed_dir));
         assert!(legacy_pdi_hint(Some("23G80")).contains("23G80"));
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let loaded = rt.block_on(load_cryptex_assets(&renamed_dir)).unwrap();
+        assert_eq!(loaded.nonce_domain().unwrap(), 4);
+        assert_eq!(loaded.image, b"payload");
 
         let _ = std::fs::remove_dir_all(&base);
     }

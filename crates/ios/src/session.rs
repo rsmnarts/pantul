@@ -393,10 +393,7 @@ async fn mount_developer_image(
     if let Some(build) = &build {
         log::info!("ios: local developer image build {build}");
     }
-    if !crate::ddi::has_cryptex_identity(&restore) {
-        return Err(crate::ddi::legacy_pdi_hint(build.as_deref()));
-    }
-    let assets = cryptexd::Cryptex1Assets::load(&restore)
+    let assets = crate::ddi::load_cryptex_assets(&restore)
         .await
         .map_err(|e| format!("cannot read the developer image: {e}"))?;
     cryptexd::install_ddi(adapter, rsd, &assets)
