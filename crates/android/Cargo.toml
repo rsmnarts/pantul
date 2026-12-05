@@ -18,4 +18,4 @@ log = { workspace = true }
 dirs = { workspace = true }
 sha2 = "0.10"
 ureq = { version = "2", default-features = false, features = ["tls"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip.workspace = true

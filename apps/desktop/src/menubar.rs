@@ -75,7 +75,7 @@ pub fn build(labels: &Labels, has_folder: bool, show_airplay: bool) -> Menu {
         id_of(Action::Preferences),
         &labels.preferences,
         true,
-        Some(Accelerator::new(Some(Modifiers::SUPER), Code::Comma)),
+        Some(Accelerator::new(Modifiers::META, Code::Comma)),
     );
     let quit = MenuItem::with_id(id_of(Action::Quit), &labels.quit, true, None);
     let _ = app.append_items(&[&preferences, &PredefinedMenuItem::separator(), &quit]);

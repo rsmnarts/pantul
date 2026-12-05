@@ -120,8 +120,12 @@ async fn open_tunnel(udid: &str) -> Result<Tunnel, StartError> {
     let proxy = CoreDeviceProxy::connect(&provider)
         .await
         .map_err(|e| match e {
-            idevice::IdeviceError::PairingDialogResponsePending
-            | idevice::IdeviceError::UserDeniedPairing => StartError::NotPaired,
+            idevice::IdeviceError::InvalidHostID => StartError::NotPaired,
+            idevice::IdeviceError::UnknownErrorType(ref s)
+                if s == "PairingDialogResponsePending" || s == "UserDeniedPairing" =>
+            {
+                StartError::NotPaired
+            }
             idevice::IdeviceError::ServiceNotFound => {
                 StartError::TunnelUnavailable("CoreDeviceProxy is unavailable".into())
             }

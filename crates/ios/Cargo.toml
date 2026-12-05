@@ -14,9 +14,8 @@ log = { workspace = true }
 jktcp = "0.1.8"
 idevice = { version = "=0.1.68", default-features = false, features = [
     "usbmuxd",
-    "pair",
     "rustls",
-    "rustcrypto",
+    "ring",
     "core_device",
     "core_device_proxy",
     "display_stream",

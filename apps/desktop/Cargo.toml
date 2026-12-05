@@ -26,7 +26,7 @@ raw-window-handle = "0.6"
 slint.workspace = true
 tray-icon.workspace = true
 # Same menu bar crate `tray-icon` already pulls in, used directly here.
-muda = "0.15"
+muda.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
