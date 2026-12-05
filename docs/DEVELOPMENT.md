@@ -134,7 +134,7 @@ Looking for a great place to jump in? Here are well-scoped contributions that ma
 - **iOS CoreDevice Audio & RemotePairing (`pantul-ios`)**: Decode incoming CoreDevice audio RTP packets into `pantul-audio`, and support Apple's `tunneld` / RemotePairing discovery path.
 - **Preferences UI for Language & Shortcuts**: Expose the existing `settings.lang` (`en` / `id`) toggle in the Preferences dialog and add customizable keyboard shortcuts.
 - **Linux Desktop Backend (`pantul-video`)**: Implement `VideoDecoder` and `VideoView` for Linux so Linux joins macOS and Windows as a first-class target.
-- **Release Packaging**: Build reproducible `.dmg` (macOS) and `.msi` / WiX (Windows) packaging scripts for GitHub Releases (matching asset names in [`UPDATES.md`](UPDATES.md)).
+- **Code Signing & Self-Update Apply**: Layer optional Apple Developer ID notarization and Windows Authenticode signing onto `.github/workflows/release.yml`, and wire a user-confirmed download/open flow onto `pantul_core::update` (see [`UPDATES.md`](UPDATES.md)).
 
 ---
 

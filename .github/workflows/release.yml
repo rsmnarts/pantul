@@ -1,0 +1,335 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    name: Validate version & changelog
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      msi_version: ${{ steps.meta.outputs.msi_version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      has_notes: ${{ steps.notes.outputs.has_notes }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extract and verify version
+        id: meta
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag '$TAG' must follow vMAJOR.MINOR.PATCH (optional -prerelease), e.g. v0.1.0"
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          MSI_VERSION="${BASH_REMATCH[1]}"
+          if [[ "$VERSION" == *-* ]]; then
+            PRERELEASE="true"
+          else
+            PRERELEASE="false"
+          fi
+
+          CARGO_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          if [[ "$CARGO_VERSION" != "$VERSION" ]]; then
+            echo "::error::Tag version ($VERSION) does not match Cargo.toml workspace version ($CARGO_VERSION). Update Cargo.toml before tagging so in-app update checks report the right version."
+            exit 1
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "msi_version=$MSI_VERSION" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, re
+          ver = os.environ["VERSION"]
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          m = re.search(rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text, flags=re.M | re.S)
+          body = m.group(1).strip() if m else ""
+          out_path = pathlib.Path("release-notes.md")
+          if body:
+              out_path.write_text(body + "\n", encoding="utf-8")
+              with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+                  fh.write("has_notes=true\n")
+          else:
+              out_path.write_text("", encoding="utf-8")
+              with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+                  fh.write("has_notes=false\n")
+          PY
+
+      - uses: actions/upload-artifact@v4
+        if: steps.notes.outputs.has_notes == 'true'
+        with:
+          name: release-notes
+          path: release-notes.md
+
+  build-macos:
+    name: Build macOS (${{ matrix.target }})
+    needs: prepare
+    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            asset: pantul-aarch64-apple-darwin.dmg
+          - target: x86_64-apple-darwin
+            asset: pantul-x86_64-apple-darwin.dmg
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build release binary
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: cargo build --release --locked -p pantul --target ${{ matrix.target }}
+
+      - name: Package Pantul.app and DMG
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET: ${{ matrix.target }}
+          ASSET: ${{ matrix.asset }}
+        run: |
+          set -euo pipefail
+          APP_DIR="dist-app/Pantul.app"
+          mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+
+          cp "target/$TARGET/release/pantul" "$APP_DIR/Contents/MacOS/pantul"
+          chmod +x "$APP_DIR/Contents/MacOS/pantul"
+          cp "assets/logo/icons/pantul.icns" "$APP_DIR/Contents/Resources/pantul.icns"
+
+          cat > "$APP_DIR/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key>
+            <string>Pantul</string>
+            <key>CFBundleDisplayName</key>
+            <string>Pantul</string>
+            <key>CFBundleIdentifier</key>
+            <string>io.github.rsmnarts.pantul</string>
+            <key>CFBundleVersion</key>
+            <string>${VERSION}</string>
+            <key>CFBundleShortVersionString</key>
+            <string>${VERSION}</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleExecutable</key>
+            <string>pantul</string>
+            <key>CFBundleIconFile</key>
+            <string>pantul</string>
+            <key>LSMinimumSystemVersion</key>
+            <string>11.0</string>
+            <key>NSHighResolutionCapable</key>
+            <true/>
+            <key>NSLocalNetworkUsageDescription</key>
+            <string>Pantul uses your local network to discover wireless Android devices and receive AirPlay screen mirroring.</string>
+          </dict>
+          </plist>
+          EOF
+
+          # Ad-hoc sign so Apple Silicon Gatekeeper validates the Mach-O code directory.
+          codesign --force --deep --sign - "$APP_DIR"
+
+          mkdir -p dmg-root out
+          cp -R "$APP_DIR" dmg-root/Pantul.app
+          ln -s /Applications dmg-root/Applications
+
+          for attempt in 1 2 3; do
+            if hdiutil create -volname "Pantul" -srcfolder dmg-root -ov -format UDZO "out/$ASSET"; then
+              break
+            fi
+            if [[ "$attempt" -eq 3 ]]; then
+              exit 1
+            fi
+            sleep 3
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: asset-${{ matrix.target }}
+          path: out/${{ matrix.asset }}
+
+  build-windows:
+    name: Build Windows (x86_64-pc-windows-msvc)
+    needs: prepare
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: x86_64-pc-windows-msvc
+
+      - name: Build release binary
+        run: cargo build --release --locked -p pantul --target x86_64-pc-windows-msvc
+
+      - name: Package MSI installer and portable ZIP
+        shell: pwsh
+        env:
+          MSI_VERSION: ${{ needs.prepare.outputs.msi_version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path out, stage-zip | Out-Null
+
+          # 1. Portable ZIP archive
+          Copy-Item "target\x86_64-pc-windows-msvc\release\pantul.exe" "stage-zip\pantul.exe"
+          Copy-Item "LICENSE" "stage-zip\LICENSE"
+          Copy-Item "README.md" "stage-zip\README.md"
+          Compress-Archive -Path "stage-zip\*" -DestinationPath "out\pantul-x86_64-pc-windows-msvc.zip" -Force
+
+          # 2. Native Windows MSI installer (matches pantul_core::update::platform_asset())
+          if (-not (Get-Command candle.exe -ErrorAction SilentlyContinue)) {
+            $wixBin = Get-ChildItem "${env:ProgramFiles(x86)}\WiX Toolset*\bin" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($wixBin) {
+              $env:PATH = "$($wixBin.FullName);$env:PATH"
+            } else {
+              choco install wixtoolset --no-progress -y
+              $wixBin = Get-ChildItem "${env:ProgramFiles(x86)}\WiX Toolset*\bin" | Select-Object -First 1
+              $env:PATH = "$($wixBin.FullName);$env:PATH"
+            }
+          }
+
+          $wxs = @"
+          <?xml version="1.0" encoding="UTF-8"?>
+          <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+            <Product Id="*"
+                     Name="Pantul"
+                     Language="1033"
+                     Version="$env:MSI_VERSION"
+                     Manufacturer="Pantul Contributors"
+                     UpgradeCode="8D4C9A72-5B1E-4F93-A62D-3E8F19C0B451">
+              <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64" />
+              <MajorUpgrade DowngradeErrorMessage="A newer version of Pantul is already installed." />
+              <MediaTemplate EmbedCab="yes" />
+
+              <Icon Id="PantulIcon" SourceFile="assets\logo\icons\pantul.ico" />
+              <Property Id="ARPPRODUCTICON" Value="PantulIcon" />
+              <Property Id="ARPHELPLINK" Value="https://github.com/rsmnarts/pantul" />
+
+              <Directory Id="TARGETDIR" Name="SourceDir">
+                <Directory Id="ProgramFiles64Folder">
+                  <Directory Id="INSTALLFOLDER" Name="Pantul">
+                    <Component Id="MainExecutable" Guid="3A92E140-7C64-48B1-92F5-61D48A0E5B23" Win64="yes">
+                      <File Id="PantulExe" Name="pantul.exe" Source="target\x86_64-pc-windows-msvc\release\pantul.exe" KeyPath="yes" />
+                    </Component>
+                    <Component Id="LicenseFile" Guid="C41E8B95-2D07-4E6A-B813-95F02C7A14D8" Win64="yes">
+                      <File Id="LicenseTxt" Name="LICENSE.txt" Source="LICENSE" KeyPath="yes" />
+                    </Component>
+                  </Directory>
+                </Directory>
+                <Directory Id="ProgramMenuFolder">
+                  <Directory Id="ApplicationProgramsFolder" Name="Pantul">
+                    <Component Id="StartMenuShortcut" Guid="7F5B20D9-8E31-4C47-A512-0D9E63B4C81A" Win64="yes">
+                      <Shortcut Id="ApplicationStartMenuShortcut"
+                                Name="Pantul"
+                                Description="Android and iOS screen mirroring for desktop"
+                                Target="[INSTALLFOLDER]pantul.exe"
+                                WorkingDirectory="INSTALLFOLDER"
+                                Icon="PantulIcon" />
+                      <RemoveFolder Id="CleanUpShortCut" Directory="ApplicationProgramsFolder" On="uninstall" />
+                      <RegistryValue Root="HKCU" Key="Software\Pantul" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+                    </Component>
+                  </Directory>
+                </Directory>
+              </Directory>
+
+              <Feature Id="ProductFeature" Title="Pantul" Level="1">
+                <ComponentRef Id="MainExecutable" />
+                <ComponentRef Id="LicenseFile" />
+                <ComponentRef Id="StartMenuShortcut" />
+              </Feature>
+            </Product>
+          </Wix>
+          "@
+
+          Set-Content -Path "pantul.wxs" -Value $wxs -Encoding UTF8
+          & candle.exe -nologo -arch x64 -out "pantul.wixobj" "pantul.wxs"
+          if ($LASTEXITCODE -ne 0) { throw "candle.exe failed with exit code $LASTEXITCODE" }
+          & light.exe -nologo -sval -out "out\pantul-x86_64-pc-windows-msvc.msi" "pantul.wixobj"
+          if ($LASTEXITCODE -ne 0) { throw "light.exe failed with exit code $LASTEXITCODE" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: asset-x86_64-pc-windows-msvc
+          path: |
+            out/pantul-x86_64-pc-windows-msvc.msi
+            out/pantul-x86_64-pc-windows-msvc.zip
+
+  release:
+    name: Publish GitHub Release
+    needs: [prepare, build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Collect assets and generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          find artifacts -type f \( -name "*.dmg" -o -name "*.msi" -o -name "*.zip" \) -exec cp {} dist/ \;
+
+          for required in \
+            pantul-aarch64-apple-darwin.dmg \
+            pantul-x86_64-apple-darwin.dmg \
+            pantul-x86_64-pc-windows-msvc.msi \
+            pantul-x86_64-pc-windows-msvc.zip; do
+            if [[ ! -f "dist/$required" ]]; then
+              echo "::error::Missing expected release artifact: $required"
+              exit 1
+            fi
+          done
+
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Create GitHub Release and upload assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: Pantul ${{ needs.prepare.outputs.tag }}
+          prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          body_path: ${{ needs.prepare.outputs.has_notes == 'true' && 'artifacts/release-notes/release-notes.md' || '' }}
+          files: dist/*

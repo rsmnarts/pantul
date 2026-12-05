@@ -1,3 +1,4 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Pantul desktop: the launcher, mirror windows, the tray, and the wiring
 //! between them.
 
