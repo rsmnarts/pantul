@@ -23,6 +23,7 @@ fn main() -> Result<(), slint::PlatformError> {
     );
 
     let ui = AppWindow::new()?;
+    tray::install_app_icon();
     ui.set_version(env!("CARGO_PKG_VERSION").into());
     // Labels and default status come from the saved language.
     let lang = pantul_core::i18n::Lang::from_tag(&settings.lang);

@@ -1,4 +1,10 @@
-# Pantul
+<p align="left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/pantul-logo-horizontal-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo/pantul-logo-horizontal-light.svg">
+    <img alt="Pantul" src="assets/logo/pantul-logo-horizontal-light.svg" height="48">
+  </picture>
+</p>
 
 **English** · [Bahasa Indonesia](README.id.md)
 

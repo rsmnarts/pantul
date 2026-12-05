@@ -282,6 +282,7 @@ component ConnectButton inherits Rectangle {
 
 export component AppWindow inherits Window {
     title: "Pantul";
+    icon: @image-url("../../../assets/logo/icons/icon-256.png");
     preferred-width: 360px;
     min-width: 320px;
     background: #13131b;
@@ -335,7 +336,26 @@ export component AppWindow inherits Window {
             background: transparent;
 
             HorizontalLayout {
-                spacing: 8px;
+                spacing: 7px;
+                alignment: stretch;
+
+                Rectangle {
+                    width: 18px;
+                    height: 22px;
+
+                    Path {
+                        y: 1px;
+                        width: 18px;
+                        height: 20px;
+                        viewbox-x: 36;
+                        viewbox-y: 14;
+                        viewbox-width: 184;
+                        viewbox-height: 228;
+                        fill: #14b8a6;
+                        fill-rule: evenodd;
+                        commands: "M86 18 H170 C192.8 18 208 33.2 208 56 V200 C208 222.8 192.8 238 170 238 H86 C63.2 238 48 222.8 48 200 V56 C48 33.2 63.2 18 86 18 Z M72 58 A16 16 0 0 1 88 42 L169.3 42 A14.7 14.7 0 0 1 184 56.7 L184 69.93 A5 5 0 0 1 182.54 73.46 L80.54 175.46 A5 5 0 0 1 72 171.93 Z M90.07 214 A5 5 0 0 1 86.54 205.46 L175.46 116.54 A5 5 0 0 1 184 120.07 L184 141.93 A5 5 0 0 1 182.54 145.46 L115.46 212.54 A5 5 0 0 1 111.93 214 Z";
+                    }
+                }
 
                 Text {
                     text: "Pantul";
@@ -506,6 +526,7 @@ export component AppWindow inherits Window {
 // in a separate floating panel (ControlPanel) next to this window.
 export component MirrorWindow inherits Window {
     title: "Pantul";
+    icon: @image-url("../../../assets/logo/icons/icon-256.png");
     preferred-width: 380px;
     preferred-height: 800px;
     min-width: 160px;
@@ -756,6 +777,7 @@ export component ControlPanel inherits Window {
 // which auto-screenshots require before they will start.
 export component PreferencesWindow inherits Window {
     title: "Pantul Preferences";
+    icon: @image-url("../../../assets/logo/icons/icon-256.png");
     preferred-width: 420px;
     min-width: 380px;
     background: #13131b;

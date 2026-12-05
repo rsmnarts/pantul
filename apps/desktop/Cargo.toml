@@ -40,3 +40,12 @@ rfd = { version = "0.16", default-features = false, features = ["xdg-portal", "t
 
 [build-dependencies]
 slint-build.workspace = true
+
+[package.metadata.bundle]
+name = "Pantul"
+identifier = "io.github.rsmnarts.pantul"
+icon = [
+    "../../assets/logo/icons/pantul.icns",
+    "../../assets/logo/icons/pantul.ico",
+    "../../assets/logo/icons/icon-512.png",
+]

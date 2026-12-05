@@ -15,6 +15,7 @@ Technical design notes, protocol references, and contributor guides for **Pantul
 - [**Multiple Devices at Once (`MULTI_DEVICE.md`)**](MULTI_DEVICE.md) — Concurrent Android + iOS session routing and automatic side-by-side window layout.
 - [**Menu Bar & Preferences (`PREFERENCES.md`)**](PREFERENCES.md) — Native OS menu bar integration (`muda`) and capture folder validation.
 - [**Update Checks & Packaging (`UPDATES.md`)**](UPDATES.md) — Opt-in GitHub release feed checker and SHA-256 verification.
+- [**Brand & Logo Guidelines (`BRAND.md`)**](BRAND.md) — Official *Kaca Bias* logo masters, colour specifications, clear-space rules, and web/app icon usage.
 
 ## Transport & Legal References
 
