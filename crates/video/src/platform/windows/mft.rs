@@ -343,9 +343,9 @@ impl MfDecoder {
             let mut bgra = vec![0u8; w as usize * h as usize * 4];
             let image = yuvutils_rs::YuvBiPlanarImage {
                 y_plane: &y,
-                y_stride: w as u32,
+                y_stride: w,
                 uv_plane: &uv,
-                uv_stride: w as u32,
+                uv_stride: w,
                 width: w,
                 height: h,
             };

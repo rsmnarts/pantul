@@ -52,7 +52,7 @@ PANTUL_FIXTURE="apps/desktop/fixtures/synthetic-640x360.scrcpy:apps/desktop/fixt
 RUST_LOG=debug cargo run -p pantul
 ```
 
-If you modify platform-gated code on macOS, you can also cross-check the Windows compilation path (after `rustup target add x86_64-pc-windows-msvc` if you have the Windows SDK/xwin, or rely on GitHub Actions CI which builds on both `macos-14` and `windows-2022`).
+If you modify platform-gated code on macOS, you can also cross-check the Windows compilation path (after `rustup target add x86_64-pc-windows-msvc` if you have the Windows SDK/xwin, or rely on GitHub Actions CI which builds on both `macos-latest` and `windows-latest`).
 
 ## Quality Gate (Required Before Submitting a PR)
 

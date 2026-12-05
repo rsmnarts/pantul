@@ -288,7 +288,6 @@ fn oem_char(vk: u32, shift: bool) -> Option<char> {
 /// The D3D11 render state, created and used on the stage's own thread.
 struct Renderer {
     hwnd: HWND,
-    insets: crate::view::StageInsets,
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     swapchain: IDXGISwapChain1,
@@ -301,7 +300,7 @@ struct Renderer {
 }
 
 impl Renderer {
-    fn new(hwnd: HWND, insets: crate::view::StageInsets) -> Result<Self> {
+    fn new(hwnd: HWND) -> Result<Self> {
         unsafe {
             let mut device = None;
             D3D11CreateDevice(
@@ -342,7 +341,6 @@ impl Renderer {
             let sampler = build_sampler(&device)?;
             Ok(Self {
                 hwnd,
-                insets,
                 device,
                 context,
                 swapchain,
@@ -541,7 +539,7 @@ float4 main(VSOut i) : SV_TARGET {
 
 fn build_pipeline(device: &ID3D11Device) -> Result<(ID3D11VertexShader, ID3D11PixelShader)> {
     unsafe {
-        let compile = |src: &[u8], target: &[u8]| -> Result<Vec<u8>> {
+        let compile = |src: &[u8], target: &std::ffi::CStr| -> Result<Vec<u8>> {
             let mut blob: Option<ID3DBlob> = None;
             let mut err: Option<ID3DBlob> = None;
             D3DCompile(
@@ -550,8 +548,8 @@ fn build_pipeline(device: &ID3D11Device) -> Result<(ID3D11VertexShader, ID3D11Pi
                 windows::core::PCSTR::null(),
                 None,
                 None::<&windows::Win32::Graphics::Direct3D::ID3DInclude>,
-                windows::core::PCSTR::from_raw(b"main\0".as_ptr()),
-                windows::core::PCSTR(target.as_ptr()),
+                windows::core::PCSTR::from_raw(c"main".as_ptr().cast()),
+                windows::core::PCSTR::from_raw(target.as_ptr().cast()),
                 0,
                 0,
                 &mut blob,
@@ -570,8 +568,8 @@ fn build_pipeline(device: &ID3D11Device) -> Result<(ID3D11VertexShader, ID3D11Pi
                 std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize());
             Ok(bytes.to_vec())
         };
-        let vs_bytes = compile(VS_HLSL.as_bytes(), b"vs_4_0\0")?;
-        let ps_bytes = compile(PS_HLSL.as_bytes(), b"ps_4_0\0")?;
+        let vs_bytes = compile(VS_HLSL.as_bytes(), c"vs_4_0")?;
+        let ps_bytes = compile(PS_HLSL.as_bytes(), c"ps_4_0")?;
         let mut vs: Option<ID3D11VertexShader> = None;
         device
             .CreateVertexShader(&vs_bytes, None, Some(&mut vs))
@@ -797,7 +795,7 @@ fn render_loop(
         log::error!("video: no decoder for this codec");
         return;
     };
-    let Ok(mut renderer) = Renderer::new(hwnd, insets) else {
+    let Ok(mut renderer) = Renderer::new(hwnd) else {
         log::error!("video: no D3D11 renderer");
         return;
     };
