@@ -11,8 +11,10 @@ use pantul_video::bitstream::{config_from_annex_b, split_annex_b};
 use pantul_video::{Codec, ConfigData};
 
 fn fixture() -> Vec<u8> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../apps/desktop/fixtures/synthetic-640x360.scrcpy");
+    let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    let path = manifest_dir.join("../../apps/desktop/fixtures/synthetic-640x360.scrcpy");
     let data = std::fs::read(&path).expect("read fixture");
     // 64-byte device meta + 4-byte codec id, then 12-byte-header packets:
     // session packet(s) and media packets (Annex B payloads).

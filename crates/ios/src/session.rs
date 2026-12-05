@@ -389,8 +389,12 @@ async fn mount_developer_image(
     use idevice::services::cryptexd;
 
     let restore = crate::ddi::find_restore_dir().ok_or_else(crate::ddi::missing_hint)?;
-    if let Some(build) = crate::ddi::local_ddi_build(&restore) {
+    let build = crate::ddi::local_ddi_build(&restore);
+    if let Some(build) = &build {
         log::info!("ios: local developer image build {build}");
+    }
+    if !crate::ddi::has_cryptex_identity(&restore) {
+        return Err(crate::ddi::legacy_pdi_hint(build.as_deref()));
     }
     let assets = cryptexd::Cryptex1Assets::load(&restore)
         .await

@@ -155,8 +155,10 @@ mod tests {
 
     /// The committed fixture, relative to this crate.
     fn fixture_path() -> std::path::PathBuf {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../apps/desktop/fixtures/synthetic-640x360.scrcpy")
+        let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+        manifest_dir.join("../../apps/desktop/fixtures/synthetic-640x360.scrcpy")
     }
 
     #[test]

@@ -533,8 +533,10 @@ mod tests {
     #[test]
     fn decodes_the_synthetic_fixture() {
         use std::io::Read as _;
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../apps/desktop/fixtures/synthetic-640x360.scrcpy");
+        let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+        let path = manifest_dir.join("../../apps/desktop/fixtures/synthetic-640x360.scrcpy");
         let mut data = Vec::new();
         std::fs::File::open(&path)
             .and_then(|mut f| f.read_to_end(&mut data))

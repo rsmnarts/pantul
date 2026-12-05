@@ -16,21 +16,56 @@
 use std::path::{Path, PathBuf};
 
 /// Where Xcode keeps developer disk images on macOS.
-pub const SYSTEM_DDI_DIRS: [&str; 2] = [
+pub const SYSTEM_DDI_DIRS: [&str; 3] = [
     "/Library/Developer/DeveloperDiskImages",
     "/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Library/Developer/CoreDevice/DeveloperDiskImages",
+    "/Applications/Xcode-beta.app/Contents/Developer/Platforms/iPhoneOS.platform/Library/Developer/CoreDevice/DeveloperDiskImages",
 ];
+
+fn read_manifest(restore_dir: &Path) -> Option<plist::Dictionary> {
+    let bytes = std::fs::read(restore_dir.join("BuildManifest.plist")).ok()?;
+    plist::from_bytes(&bytes).ok()
+}
+
+/// True when `restore_dir`'s `BuildManifest.plist` carries any `Cryptex1,*`
+/// payload entries (as opposed to an Xcode <= 26 PDI-only `PersonalizedDMG`
+/// bundle).
+pub fn manifest_has_cryptex_entries(restore_dir: &Path) -> bool {
+    let Some(manifest) = read_manifest(restore_dir) else {
+        return false;
+    };
+    manifest
+        .get("BuildIdentities")
+        .and_then(|v| v.as_array())
+        .is_some_and(|identities| {
+            identities.iter().any(|id| {
+                id.as_dictionary()
+                    .and_then(|d| d.get("Manifest"))
+                    .and_then(|m| m.as_dictionary())
+                    .is_some_and(|m| m.keys().any(|k| k.starts_with("Cryptex1,")))
+            })
+        })
+}
+
+/// True when `restore_dir` contains a Cryptex1 build identity `idevice` can
+/// personalize and mount through `cryptexd`.
+pub fn has_cryptex_identity(restore_dir: &Path) -> bool {
+    read_manifest(restore_dir)
+        .is_some_and(|m| idevice::tss::select_cryptex_build_identity(&m).is_ok())
+}
 
 /// The `Restore` directory of the iOS developer disk image, if present.
 ///
 /// The bundle layout is `<root>/iOS_DDI/Restore` on current Xcode releases and
 /// `<root>/iOS_DDI.dmg` on older ones; only the unpacked form can be
-/// personalized without mounting a DMG, so only it is returned.
+/// personalized without mounting a DMG, so only it is returned. When multiple
+/// bundles exist on the machine, prefers one carrying a Cryptex1 identity.
 pub fn find_restore_dir() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
     for base in SYSTEM_DDI_DIRS {
         let candidate = Path::new(base).join("iOS_DDI").join("Restore");
         if candidate.join("BuildManifest.plist").is_file() {
-            return Some(candidate);
+            candidates.push(candidate);
         }
     }
     // `Library/Developer` also holds a per-user copy on some installs.
@@ -38,10 +73,13 @@ pub fn find_restore_dir() -> Option<PathBuf> {
         let candidate =
             Path::new(&home).join("Library/Developer/DeveloperDiskImages/iOS_DDI/Restore");
         if candidate.join("BuildManifest.plist").is_file() {
-            return Some(candidate);
+            candidates.push(candidate);
         }
     }
-    None
+    if let Some(cryptex) = candidates.iter().find(|dir| has_cryptex_identity(dir)) {
+        return Some(cryptex.clone());
+    }
+    candidates.into_iter().next()
 }
 
 /// The build the local developer disk image was made for, e.g. `27A5194q`.
@@ -65,6 +103,22 @@ pub fn missing_hint() -> String {
         .to_string()
 }
 
+/// What to tell the user when the local `iOS_DDI` is a pre-Cryptex1 PDI bundle
+/// (e.g. from Xcode 26 or earlier) that has no `Cryptex1,*` payloads.
+pub fn legacy_pdi_hint(build: Option<&str>) -> String {
+    match build {
+        Some(b) => format!(
+            "the local Xcode developer disk image (build {b}) uses the legacy PDI format \
+             and includes no Cryptex1 payload. Install a newer Xcode (or Xcode beta) \
+             matching this iPhone's iOS version."
+        ),
+        None => "the local Xcode developer disk image uses the legacy PDI format and \
+                 includes no Cryptex1 payload. Install a newer Xcode (or Xcode beta) \
+                 matching this iPhone's iOS version."
+            .to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -78,6 +132,14 @@ mod tests {
             println!("skipped: no developer disk image on this machine");
             return;
         };
+        if !manifest_has_cryptex_entries(&dir) {
+            println!(
+                "skipped: local developer disk image at {} (build {:?}) is a pre-Cryptex1 PDI bundle",
+                dir.display(),
+                local_ddi_build(&dir)
+            );
+            return;
+        }
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -102,6 +164,64 @@ mod tests {
             }
             Err(e) => panic!("the local developer image did not parse: {e}"),
         }
+    }
+
+    #[test]
+    fn pre_cryptex_pdi_manifest_is_distinguished_from_cryptex_bundle() {
+        let base = std::env::temp_dir().join(format!("pantul-ddi-test-{}", std::process::id()));
+        let pdi_dir = base.join("pdi").join("Restore");
+        let cryptex_dir = base.join("cryptex").join("Restore");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&pdi_dir).unwrap();
+        std::fs::create_dir_all(&cryptex_dir).unwrap();
+
+        let make_manifest = |variant: &str, payload_key: &str| -> Vec<u8> {
+            let mut manifest_entries = plist::Dictionary::new();
+            manifest_entries.insert(
+                payload_key.into(),
+                plist::Value::Dictionary(plist::Dictionary::new()),
+            );
+            let mut info = plist::Dictionary::new();
+            info.insert("Variant".into(), plist::Value::String(variant.into()));
+            let mut identity = plist::Dictionary::new();
+            identity.insert("Info".into(), plist::Value::Dictionary(info));
+            identity.insert(
+                "Manifest".into(),
+                plist::Value::Dictionary(manifest_entries),
+            );
+            let mut root = plist::Dictionary::new();
+            root.insert(
+                "BuildIdentities".into(),
+                plist::Value::Array(vec![plist::Value::Dictionary(identity)]),
+            );
+            let mut buf = Vec::new();
+            plist::Value::Dictionary(root)
+                .to_writer_xml(&mut buf)
+                .unwrap();
+            buf
+        };
+
+        std::fs::write(
+            pdi_dir.join("BuildManifest.plist"),
+            make_manifest("Customer iOS Developer PDI", "PersonalizedDMG"),
+        )
+        .unwrap();
+        std::fs::write(
+            cryptex_dir.join("BuildManifest.plist"),
+            make_manifest(
+                "iOS Customer Developer Disk Image Cryptex",
+                "Cryptex1,GenericDmg",
+            ),
+        )
+        .unwrap();
+
+        assert!(!manifest_has_cryptex_entries(&pdi_dir));
+        assert!(!has_cryptex_identity(&pdi_dir));
+        assert!(manifest_has_cryptex_entries(&cryptex_dir));
+        assert!(has_cryptex_identity(&cryptex_dir));
+        assert!(legacy_pdi_hint(Some("23G80")).contains("23G80"));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

@@ -176,7 +176,8 @@ mod tests {
         {
             let mut w = zip::ZipWriter::new(&mut buf);
             let opt = zip::write::SimpleFileOptions::default();
-            w.start_file("platform-tools/adb", opt).unwrap();
+            w.start_file(format!("platform-tools/{ADB_BIN}"), opt)
+                .unwrap();
             w.write_all(b"#!/bin/sh\necho adb\n").unwrap();
             #[cfg(unix)]
             {
@@ -195,13 +196,9 @@ mod tests {
         let base = std::env::temp_dir().join(format!("pantul-unpack-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         unpack(&buf.into_inner(), &base).unwrap();
-        #[cfg(target_os = "windows")]
-        let want = base.join("platform-tools/adb.exe");
-        #[cfg(not(target_os = "windows"))]
-        let want = base.join("platform-tools/adb");
-        // Our test zip used a plain name; the real zip matches `ADB_BIN` on
-        // Windows and `adb` on Unix, so assert on what was written.
+        let want = adb_path(&base);
         assert!(base.join("platform-tools").exists());
+        assert!(want.exists(), "{want:?}");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -209,8 +206,6 @@ mod tests {
             let mode = std::fs::metadata(&p).unwrap().permissions().mode();
             assert_eq!(mode & 0o111, 0o111, "exec bit restored");
             std::fs::remove_file(&p).unwrap();
-            // The test's first entry (`platform-tools/adb`) doubles as the binary name.
-            assert!(want.exists(), "{:?}", want);
         }
         #[cfg(not(unix))]
         assert!(base.join("platform-tools/adb-data").exists());
