@@ -6,7 +6,7 @@
   </picture>
 </p>
 
-[English](README.md) · **Indonesia**
+[EN](README.md) · **ID**
 
 [![CI](https://github.com/rsmnarts/pantul/actions/workflows/ci.yml/badge.svg)](https://github.com/rsmnarts/pantul/actions/workflows/ci.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)

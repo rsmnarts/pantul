@@ -25,7 +25,7 @@ jobs:
       prerelease: ${{ steps.meta.outputs.prerelease }}
       has_notes: ${{ steps.notes.outputs.has_notes }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Extract and verify version
         id: meta
@@ -81,7 +81,7 @@ jobs:
                   fh.write("has_notes=false\n")
           PY
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: steps.notes.outputs.has_notes == 'true'
         with:
           name: release-notes
@@ -100,7 +100,7 @@ jobs:
           - target: x86_64-apple-darwin
             asset: pantul-x86_64-apple-darwin.dmg
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -177,7 +177,7 @@ jobs:
             sleep 3
           done
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: asset-${{ matrix.target }}
           path: out/${{ matrix.asset }}
@@ -187,7 +187,7 @@ jobs:
     needs: prepare
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -287,7 +287,7 @@ jobs:
           & light.exe -nologo -sval -out "out\pantul-x86_64-pc-windows-msvc.msi" "pantul.wixobj"
           if ($LASTEXITCODE -ne 0) { throw "light.exe failed with exit code $LASTEXITCODE" }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: asset-x86_64-pc-windows-msvc
           path: |
@@ -300,7 +300,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download built artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
 
@@ -325,7 +325,7 @@ jobs:
           cat dist/SHA256SUMS.txt
 
       - name: Create GitHub Release and upload assets
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           name: Pantul ${{ needs.prepare.outputs.tag }}
