@@ -1,7 +1,44 @@
-/target
-/out
-/dist
+# Rust & build outputs
+/target/
+/out/
+/dist/
+*.pdb
+
+# Release & packaging artifacts
+*.dmg
+*.msi
+*.app/
+
+# OS metadata
 .DS_Store
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+Desktop.ini
+
+# Editors & IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Logs, local env, & local captures
 *.log
+.env
+.env.*
+/captures/
+/recordings/
+/screenshots/
+
+# Local AI / agent / code-index directories
+.agent/
+.agents/
+.claude/
 .commandcode/
+.cursor/
+.gemini/
+.cocoindex_code/
 .unslop-anything/
+CLAUDE.local.md
