@@ -98,8 +98,8 @@ impl FrameSource for ScrcpySource {
                 }
                 Ok(Packet::Config(data)) => {
                     if self.codec_config.is_none() {
-                        self.codec_config =
-                            pantul_video::bitstream::config_from_annex_b(Codec::H264, &data);
+                        let c = self.codec();
+                        self.codec_config = pantul_video::bitstream::config_from_annex_b(c, &data);
                     }
                     self.tap(&data, None, true);
                     return Some(EncodedFrame {
@@ -377,6 +377,8 @@ fn next_clipboard_sequence() -> i64 {
 /// One live Android mirroring session.
 pub struct AndroidSession {
     id: DeviceId,
+    device_name: String,
+    video_codec: Codec,
     state: SessionState,
     stop: Arc<AtomicBool>,
     /// The scrcpy server's shell + socket handles — MUST stay alive for the
@@ -396,12 +398,22 @@ pub struct AndroidSession {
 }
 
 impl AndroidSession {
-    /// Connects and starts mirroring. Blocks for a few seconds; errors carry
-    /// what the user can do about them.
+    /// Connects and starts mirroring with default stream options.
     pub fn start(
         serial: &str,
         native_window: NativeWindow,
         data_dir: &Path,
+    ) -> Result<Self, String> {
+        Self::start_with_options(serial, native_window, data_dir, &Options::default(), false)
+    }
+
+    /// Connects and starts mirroring with caller-customized stream options.
+    pub fn start_with_options(
+        serial: &str,
+        native_window: NativeWindow,
+        data_dir: &Path,
+        options: &Options,
+        start_muted: bool,
     ) -> Result<Self, String> {
         let id = DeviceId(serial.to_string());
         let adb_bin = adb::ensure_adb(data_dir)?;
@@ -428,7 +440,8 @@ impl AndroidSession {
         }
         let server_jar = scrcpy::ensure_server(data_dir)?;
         log::info!("android: starting session for {serial}");
-        let mut mirror = Mirror::start(&client, &Serial(serial), &server_jar, &Options::default())?;
+        let mut mirror = Mirror::start(&client, &Serial(serial), &server_jar, options)?;
+        let device_name = mirror.device_name.clone();
 
         let frame = Arc::new(Mutex::new(FrameSize::default()));
         let stop = Arc::new(AtomicBool::new(false));
@@ -451,7 +464,12 @@ impl AndroidSession {
             match create_sink(jitter.clone()) {
                 // The sink's cpal worker runs on its own thread; the session
                 // keeps only the handle and halts it on stop.
-                Ok(sink) => audio_sink = Some(sink),
+                Ok(sink) => {
+                    if start_muted {
+                        sink.set_muted(true);
+                    }
+                    audio_sink = Some(sink);
+                }
                 Err(e) => log::warn!("audio: {e}; mirroring without sound"),
             }
         }
@@ -470,7 +488,8 @@ impl AndroidSession {
             rec: recorder_slot.clone(),
             codec_config: None,
         };
-        create_decoder(source.codec()).map_err(|e| format!("video decoder: {e}"))?;
+        let video_codec = source.codec();
+        create_decoder(video_codec).map_err(|e| format!("video decoder: {e}"))?;
         // The mirror window holds nothing but the picture (the controls live
         // in a separate floating panel).
         let insets = pantul_video::StageInsets::default();
@@ -480,31 +499,41 @@ impl AndroidSession {
         let tap = pantul_video::FrameTap::new();
         view.set_frame_tap(tap.clone());
 
-        // Control input.
+        // Control input (omitted in read-only / presentation mode).
         let writer = Arc::new(ControlWriter {
             stream: Mutex::new(mirror.control.take()),
         });
-        let bridge = ControlBridge::new(writer, frame);
-        {
-            let b = bridge.clone();
-            view.on_pointer(Box::new(move |ev| b.on_pointer(ev)));
-        }
-        {
-            let b = bridge.clone();
-            view.on_key(Box::new(move |ev| b.on_key(ev)));
-        }
+        let bridge = if options.control {
+            if options.turn_screen_off {
+                writer.send(&[Control::SetDisplayPower { on: false }]);
+            }
+            let bridge = ControlBridge::new(writer, frame);
+            {
+                let b = bridge.clone();
+                view.on_pointer(Box::new(move |ev| b.on_pointer(ev)));
+            }
+            {
+                let b = bridge.clone();
+                view.on_key(Box::new(move |ev| b.on_key(ev)));
+            }
+            Some(bridge)
+        } else {
+            None
+        };
 
         view.start(Box::new(source));
 
         Ok(Self {
             id,
+            device_name,
+            video_codec,
             state: SessionState::Streaming,
             stop,
             mirror_session: Some(mirror_session),
             stopper,
             threads,
             view: Some(view),
-            bridge: Some(bridge),
+            bridge,
             audio_sink,
             recorder_slot,
             clipboard_in,
@@ -544,7 +573,8 @@ impl AndroidSession {
             }
         }
 
-        create_decoder(source.codec()).map_err(|e| format!("video decoder: {e}"))?;
+        let video_codec = source.codec();
+        create_decoder(video_codec).map_err(|e| format!("video decoder: {e}"))?;
         // The mirror window holds nothing but the picture (the controls live
         // in a separate floating panel).
         let insets = pantul_video::StageInsets::default();
@@ -555,6 +585,8 @@ impl AndroidSession {
 
         Ok(Self {
             id,
+            device_name: "Fixture".into(),
+            video_codec,
             state: SessionState::Streaming,
             stop,
             mirror_session: None,
@@ -576,9 +608,73 @@ impl AndroidSession {
         }
     }
 
+    /// Expands the Android notification shade (toolbar action).
+    pub fn expand_notifications(&self) {
+        if let Some(b) = &self.bridge {
+            b.writer.send(&[Control::ExpandNotifications]);
+        }
+    }
+
+    /// Sets the physical phone screen power state (`false` = screen off).
+    pub fn set_display_power(&self, on: bool) {
+        if let Some(b) = &self.bridge {
+            b.writer.send(&[Control::SetDisplayPower { on }]);
+        }
+    }
+
+    /// True when input control is active (false in read-only mode).
+    pub fn has_control(&self) -> bool {
+        self.bridge.is_some()
+    }
+
+    /// ADB serial this session was opened against.
+    pub fn serial(&self) -> &str {
+        &self.id.0
+    }
+
+    /// Device marketing/model name reported by scrcpy meta header.
+    pub fn device_name(&self) -> &str {
+        &self.device_name
+    }
+
+    /// Active video stream codec (`Codec::H264` or `Codec::H265`).
+    pub fn video_codec(&self) -> Codec {
+        self.video_codec
+    }
+
+    /// True when an audio output sink is active for this session.
+    pub fn has_audio(&self) -> bool {
+        self.audio_sink.is_some()
+    }
+
+    /// True while audio playback is muted (or unavailable).
+    pub fn is_muted(&self) -> bool {
+        self.audio_sink.as_ref().is_none_or(|s| s.is_muted())
+    }
+
+    /// Mutes or unmutes audio playback; returns the new `muted` state if audio exists.
+    pub fn set_muted(&self, muted: bool) -> Option<bool> {
+        let sink = self.audio_sink.as_ref()?;
+        sink.set_muted(muted);
+        Some(sink.is_muted())
+    }
+
+    /// Toggles audio mute and returns `Some(is_muted)` when an audio sink exists.
+    pub fn toggle_muted(&self) -> Option<bool> {
+        let sink = self.audio_sink.as_ref()?;
+        let next = !sink.is_muted();
+        sink.set_muted(next);
+        Some(next)
+    }
+
     /// Starts an MP4 recording of the device bitstream (remux, no re-encode).
     /// Returns once the recorder is armed; it starts at the next keyframe.
     pub fn start_recording(&self, dir: &Path) -> Result<(), String> {
+        if self.video_codec != Codec::H264 {
+            return Err(
+                "MP4 recording requires H.264 codec (change in Preferences › Stream)".into(),
+            );
+        }
         if self.recorder_slot.lock().unwrap().is_some() {
             return Err("already recording".into());
         }

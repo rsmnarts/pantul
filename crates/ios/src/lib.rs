@@ -14,7 +14,7 @@ pub mod pasteboard;
 pub mod session;
 pub mod stream;
 
-pub use discovery::{daemon_available, describe, list_devices};
+pub use discovery::{daemon_available, describe, enable_wifi_connections, list_devices};
 pub use session::{start_session, StartError};
 pub use stream::{HevcFrameSource, IosSession, PacketSource, ReplaySource};
 
@@ -26,5 +26,27 @@ pub struct IosDevice {
     pub name: Option<String>,
     pub model: Option<String>,
     pub ios: Option<String>,
+    /// Attached via physical USB cable (`Connection::Usb`).
+    pub usb: bool,
+    /// Reachable via wireless `usbmuxd` (`Connection::Network`).
     pub wireless: bool,
+    /// LAN IP address reported by `usbmuxd` when `wireless` is true.
+    pub network_ip: Option<String>,
+    /// True when `usbmuxd` holds a trusted pairing record for this UDID.
+    pub paired: bool,
+    /// True when `com.apple.mobile.wireless_lockdown` (`EnableWifiConnections`)
+    /// is enabled on the device.
+    pub wifi_enabled: bool,
+}
+
+impl IosDevice {
+    /// Human-readable transport badge (`"USB + Wi-Fi"`, `"Wi-Fi"`, `"USB · Wi-Fi Ready"`, `"USB"`).
+    pub fn transport_badge(&self) -> &'static str {
+        match (self.usb, self.wireless, self.wifi_enabled) {
+            (true, true, _) => "USB + Wi-Fi",
+            (false, true, _) => "Wi-Fi",
+            (true, false, true) => "USB · Wi-Fi On",
+            _ => "USB",
+        }
+    }
 }

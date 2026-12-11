@@ -1,10 +1,67 @@
-// Pantul UI: a launcher with the device list, and one mirror window per
-// session whose controls float outside the mirrored screen.
+// Pantul UI: themeable Kaca Bias design system, information-rich device
+// launcher with hardware inspector & direct Wi-Fi bar, mirror window +
+// telemetry-capable floating rail, and multi-tab Preferences suite.
 
-// Keyboard focus ring, drawn just outside a control. Only one control can
-// hold focus at a time, so the ring never collides with a neighbour's ring.
-// The caller passes the chip's own size, because a component's root cannot
-// read `parent`.
+import "../../../assets/fonts/Inter-Regular.otf";
+import "../../../assets/fonts/Inter-Medium.otf";
+import "../../../assets/fonts/Inter-SemiBold.otf";
+import "../../../assets/fonts/Inter-Bold.otf";
+import "../../../assets/fonts/FiraCode-Regular.ttf";
+import "../../../assets/fonts/FiraCode-Medium.ttf";
+
+export global Theme {
+    out property <string> font-sans: "Inter";
+    out property <string> font-mono: "Fira Code";
+
+    // 0 = Obsidian Dark (#13131B), 1 = Midnight Slate (#0B0F17), 2 = Crisp Light (#F4F5F8)
+    in-out property <int> mode: 0;
+
+    out property <color> bg: root.mode == 2 ? #f4f5f8 : (root.mode == 1 ? #0b0f17 : #13131b);
+    out property <color> surface: root.mode == 2 ? #ffffff : (root.mode == 1 ? #111827 : #191924);
+    out property <color> surface-alt: root.mode == 2 ? #ecedf3 : (root.mode == 1 ? #172033 : #1f1f2d);
+    out property <color> surface-hover: root.mode == 2 ? #e2e5ef : (root.mode == 1 ? #1e293b : #262637);
+    out property <color> border: root.mode == 2 ? #d5d9e4 : (root.mode == 1 ? #233146 : #272738);
+    out property <color> border-strong: root.mode == 2 ? #b6bdd0 : (root.mode == 1 ? #334663 : #3a3a52);
+
+    out property <color> text: root.mode == 2 ? #13131b : #f2f2f8;
+    out property <color> text-secondary: root.mode == 2 ? #3f4354 : #c8c8d8;
+    out property <color> text-muted: root.mode == 2 ? #6c7185 : #85859a;
+
+    // Official Kaca Bias brand accents: Deep Mirror Teal (#0D9488) on light, Mirror Teal (#14B8A6) on dark.
+    out property <color> accent: root.mode == 2 ? #0d9488 : #14b8a6;
+    out property <color> accent-hover: root.mode == 2 ? #0f766e : #1cc9b6;
+    out property <color> accent-pressed: root.mode == 2 ? #115e59 : #0d9488;
+    out property <color> accent-ink: root.mode == 2 ? #ffffff : #05221d;
+    out property <color> accent-soft: root.mode == 2 ? #d9f9f4 : (root.mode == 1 ? #122d31 : #1d3533);
+    out property <color> accent-muted-ink: root.mode == 2 ? #0f766e : #88e5d8;
+
+    out property <color> danger: root.mode == 2 ? #dc2626 : #f87171;
+    out property <color> danger-soft: root.mode == 2 ? #fee2e2 : #341c22;
+    out property <color> warning: root.mode == 2 ? #d97706 : #fbbf24;
+    out property <color> warning-soft: root.mode == 2 ? #fef3c7 : #332917;
+    out property <color> focus-ring: root.mode == 2 ? #0f766e : #e7fffb;
+}
+
+export struct DeviceEntry {
+    name: string,
+    subtitle: string,
+    transport: string,
+    transport-kind: string,
+    status: string,
+    serial: string,
+    ready: bool,
+    live: bool,
+    alias: string,
+}
+
+// A thin 1px horizontal divider across cards and rails.
+component HDivider inherits Rectangle {
+    height: 1px;
+    horizontal-stretch: 1;
+    background: Theme.border;
+}
+
+// Keyboard focus ring, drawn just outside a control.
 component FocusRing inherits Rectangle {
     in property <length> radius: 10px;
     in property <length> ring-width: 0px;
@@ -15,14 +72,14 @@ component FocusRing inherits Rectangle {
     height: root.ring-height + 4px;
     border-radius: root.radius + 2px;
     border-width: 2px;
-    border-color: #e7fffb;
+    border-color: Theme.focus-ring;
     background: transparent;
 }
 
 // A stroke-drawn icon in a 16x16 viewbox (crisp at any size).
 component Icon inherits Path {
     in property <string> d;
-    in property <brush> tint;
+    in property <brush> tint: Theme.text-secondary;
     width: 14px;
     height: 14px;
     viewbox-width: 16;
@@ -33,25 +90,27 @@ component Icon inherits Path {
     fill: transparent;
 }
 
-// A floating icon button with a hover tooltip. Sized for comfortable
-// clicking: 42 px square with a 22 px icon. Reachable by Tab, activated by
-// Enter or Space, and named for screen readers by its `tip`.
 component IconButton inherits Rectangle {
     in property <string> icon;
     in property <string> name;
     in property <string> tip;
-    in property <bool> danger;
+    in property <bool> danger: false;
+    in property <bool> active: false;
+    in property <length> icon-size: 17px;
     callback action(string);
 
-    width: 42px;
-    height: 42px;
-    border-radius: 10px;
-    background: ta.pressed ? #26343a : (ta.has-hover ? #23232f : #1c1c28);
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    background: root.active
+        ? Theme.accent-soft
+        : (ta.pressed ? Theme.surface-hover : (ta.has-hover ? Theme.surface-alt : Theme.surface));
     border-width: 1px;
-    border-color: fs.has-focus ? #e7fffb : (ta.has-hover ? #33334a : #262634);
+    border-color: fs.has-focus
+        ? Theme.focus-ring
+        : (root.active ? Theme.accent : (ta.has-hover ? Theme.border-strong : Theme.border));
 
     forward-focus: fs;
-
     accessible-role: button;
     accessible-label: root.tip;
     accessible-action-default => { root.action(root.name); }
@@ -81,114 +140,78 @@ component IconButton inherits Rectangle {
 
     Icon {
         d: root.icon;
-        tint: root.danger ? #f87171 : (ta.pressed ? #e7fffb : #c8c8d6);
-        width: 22px;
-        height: 22px;
+        tint: root.danger
+            ? Theme.danger
+            : (root.active ? Theme.accent : (ta.has-hover ? Theme.text : Theme.text-secondary));
+        width: root.icon-size;
+        height: root.icon-size;
     }
 
     Tooltip {
         text: @markdown("\{root.tip}");
     }
-
 }
 
 component TabButton inherits Rectangle {
     in property <string> label;
+    in property <string> badge: "";
     in property <bool> active;
     callback clicked();
 
-    height: 30px;
+    height: 32px;
     border-radius: 8px;
-    background: root.active ? #233b38 : #1c1c28;
+    background: root.active ? Theme.accent-soft : (ta.has-hover ? Theme.surface-alt : Theme.surface);
     border-width: 1px;
-    border-color: fs.has-focus ? #e7fffb : (root.active ? #14b8a6 : #262634);
+    border-color: fs.has-focus ? Theme.focus-ring : (root.active ? Theme.accent : Theme.border);
 
     forward-focus: fs;
-
     accessible-role: tab;
     accessible-label: root.label;
     accessible-checkable: true;
     accessible-checked: root.active;
     accessible-action-default => { root.clicked(); }
 
-    Text {
-        text: root.label;
-        color: root.active ? #e7fffb : #8a8a9a;
-        font-size: 12px;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        accessible-role: none;
-    }
-
-    fs := FocusScope {
-        x: 0;
-        y: 0;
-        width: 100%;
-        height: 100%;
-        focus-on-click: true;
-        focus-on-tab-navigation: true;
-        key-pressed(event) => {
-            if (event.text == Key.Space || event.text == Key.Return) {
-                root.clicked();
-                return accept;
-            }
-            return reject;
-        }
-    }
-
-    if (fs.has-focus) : FocusRing { radius: root.border-radius; ring-width: root.width; ring-height: root.height; }
-
-    TouchArea {
-        clicked => { root.clicked(); }
-        mouse-cursor: pointer;
-    }
-}
-
-// One selectable device in the launcher list.
-component DeviceRow inherits Rectangle {
-    in property <string> name;
-    in property <string> status;
-    in property <bool> ready;
-    in property <bool> selected;
-    callback clicked();
-
-    height: 38px;
-    border-radius: 9px;
-    background: root.selected ? #233b38 : (ta.has-hover ? #1f1f2b : #1a1a24);
-    border-width: 1px;
-    border-color: fs.has-focus ? #e7fffb : (root.selected ? #14b8a6 : #262634);
-
-    forward-focus: fs;
-
-    // A screen reader hears the device and its state as one label ("POCO, ready").
-    accessible-role: list-item;
-    accessible-label: root.name + ", " + root.status;
-    accessible-checkable: true;
-    accessible-checked: root.selected;
-    accessible-item-selectable: true;
-    accessible-item-selected: root.selected;
-    accessible-action-default => { root.clicked(); }
-
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;
-        spacing: 10px;
+        spacing: 7px;
+        alignment: center;
+        cross-axis-alignment: center;
 
         Text {
-            text: root.name;
-            font-size: 13px;
-            color: #e8e8f2;
+            text: root.label;
+            color: root.active ? Theme.text : Theme.text-secondary;
+            font-size: 12px;
+            font-weight: root.active ? 600 : 500;
+            letter-spacing: 0.1px;
             vertical-alignment: center;
-            overflow: elide;
             accessible-role: none;
         }
-        Rectangle { accessible-role: none; }
-        Text {
-            text: root.status;
-            font-size: 11px;
-            color: root.ready ? #14b8a6 : #8a8a9a;
-            vertical-alignment: center;
-            accessible-role: none;
+
+        if (root.badge != "") : Rectangle {
+            height: 18px;
+            min-width: 20px;
+            border-radius: 9px;
+            background: root.active ? Theme.accent : Theme.surface-alt;
+            border-width: root.active ? 0px : 1px;
+            border-color: Theme.border;
+
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                alignment: center;
+                cross-axis-alignment: center;
+                Text {
+                    text: root.badge;
+                    font-family: Theme.font-mono;
+                    color: root.active ? Theme.accent-ink : Theme.text-muted;
+                    font-size: 10px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+            }
         }
     }
 
@@ -216,34 +239,345 @@ component DeviceRow inherits Rectangle {
     }
 }
 
-component ConnectButton inherits Rectangle {
-    in property <string> label;
-    in property <bool> enabled;
+component SummaryChip inherits Rectangle {
+    in property <string> caption;
+    in property <string> value;
+    in property <bool> ok: true;
+    in property <bool> clickable: false;
     callback clicked();
 
-    height: 38px;
-    border-radius: 10px;
-    // Disabled is a state, not a fade: the fill goes quiet and the label stays
-    // readable, so the button never reads as an empty bar.
-    background: root.enabled ? (ta.pressed ? #0d8f81 : #14b8a6) : #1c3532;
+    height: 48px;
+    border-radius: 9px;
+    background: (root.clickable && ta.has-hover) ? Theme.surface-alt : Theme.surface;
     border-width: 1px;
-    border-color: fs.has-focus ? #e7fffb : transparent;
+    border-color: (root.clickable && ta.has-hover) ? Theme.border-strong : Theme.border;
+    horizontal-stretch: 1;
+
+    VerticalLayout {
+        padding-left: 11px;
+        padding-right: 11px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 3px;
+        alignment: center;
+
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            cross-axis-alignment: center;
+
+            Rectangle {
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: root.ok ? Theme.accent : Theme.warning;
+            }
+
+            Text {
+                text: root.caption;
+                font-size: 10.5px;
+                font-weight: 500;
+                letter-spacing: 0.15px;
+                color: Theme.text-muted;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+        }
+
+        Text {
+            text: root.value;
+            font-size: 12px;
+            font-weight: 600;
+            letter-spacing: 0.1px;
+            color: Theme.text;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.clickable;
+        mouse-cursor: root.clickable ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+component CapabilityBadge inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+
+    height: 22px;
+    border-radius: 6px;
+    background: root.enabled ? Theme.accent-soft : Theme.surface-alt;
+    border-width: 1px;
+    border-color: root.enabled ? Theme.accent : Theme.border;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        alignment: center;
+        cross-axis-alignment: center;
+
+        Text {
+            text: root.label;
+            font-size: 10.5px;
+            font-weight: 600;
+            letter-spacing: 0.1px;
+            color: root.enabled ? Theme.accent-muted-ink : Theme.text-muted;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Rich two-line device card in the launcher list.
+component DeviceRow inherits Rectangle {
+    in property <string> name;
+    in property <string> subtitle;
+    in property <string> transport;
+    in property <string> transport-kind;
+    in property <string> status;
+    in property <string> live-label: "Live";
+    in property <bool> ready;
+    in property <bool> live: false;
+    in property <bool> selected;
+    callback clicked();
+    callback double-clicked();
+
+    height: 60px;
+    border-radius: 10px;
+    background: root.selected
+        ? Theme.accent-soft
+        : (ta.has-hover ? Theme.surface-hover : Theme.surface-alt);
+    border-width: 1px;
+    border-color: fs.has-focus
+        ? Theme.focus-ring
+        : (root.selected ? Theme.accent : (ta.has-hover ? Theme.border-strong : Theme.border));
 
     forward-focus: fs;
 
+    accessible-role: list-item;
+    accessible-label: root.name + ", " + root.transport + ", " + root.status;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
+    accessible-action-default => { root.clicked(); }
+
+    HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 11px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 11px;
+        cross-axis-alignment: center;
+
+        // Transport badge tile.
+        Rectangle {
+            width: 38px;
+            height: 38px;
+            border-radius: 9px;
+            background: root.ready ? Theme.surface : Theme.warning-soft;
+            border-width: 1px;
+            border-color: root.selected ? Theme.accent : Theme.border;
+
+            Icon {
+                width: 17px;
+                height: 17px;
+                tint: root.ready ? Theme.accent : Theme.warning;
+                d: root.transport-kind == "wifi"
+                    ? "M 2.5 6.5 A 8 8 0 0 1 13.5 6.5 M 4.8 9.2 A 5 5 0 0 1 11.2 9.2 M 7.2 12 A 1.2 1.2 0 1 0 8.8 12 A 1.2 1.2 0 1 0 7.2 12"
+                    : (root.transport-kind == "emulator"
+                        ? "M 3 3.5 L 13 3.5 L 13 10.5 L 3 10.5 Z M 6 13 L 10 13 M 8 10.5 L 8 13"
+                        : "M 5 2.5 L 11 2.5 L 11 13.5 L 5 13.5 Z M 7.2 11.8 L 8.8 11.8");
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            alignment: center;
+
+            HorizontalLayout {
+                spacing: 6px;
+                cross-axis-alignment: center;
+
+                Text {
+                    text: root.name;
+                    font-size: 13.5px;
+                    font-weight: 600;
+                    letter-spacing: 0.1px;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    accessible-role: none;
+                }
+
+                if (root.live) : Rectangle {
+                    height: 20px;
+                    border-radius: 5px;
+                    background: Theme.accent;
+
+                    HorizontalLayout {
+                        padding-left: 7px;
+                        padding-right: 7px;
+                        spacing: 4px;
+                        alignment: center;
+                        cross-axis-alignment: center;
+
+                        Rectangle {
+                            width: 5px;
+                            height: 5px;
+                            border-radius: 2.5px;
+                            background: Theme.accent-ink;
+                        }
+
+                        Text {
+                            text: root.live-label;
+                            font-size: 10.5px;
+                            font-weight: 600;
+                            letter-spacing: 0.1px;
+                            color: Theme.accent-ink;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+                    }
+                }
+
+                if (root.transport != "") : Rectangle {
+                    height: 20px;
+                    border-radius: 5px;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+
+                    HorizontalLayout {
+                        padding-left: 7px;
+                        padding-right: 7px;
+                        alignment: center;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: root.transport;
+                            font-size: 10.5px;
+                            font-weight: 500;
+                            letter-spacing: 0.1px;
+                            color: Theme.text-secondary;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 20px;
+                    border-radius: 5px;
+                    background: root.ready ? Theme.accent-soft : Theme.warning-soft;
+                    border-width: 1px;
+                    border-color: root.ready ? Theme.accent : Theme.warning;
+
+                    HorizontalLayout {
+                        padding-left: 7px;
+                        padding-right: 7px;
+                        alignment: center;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: root.status;
+                            font-size: 10.5px;
+                            font-weight: 600;
+                            letter-spacing: 0.1px;
+                            color: root.ready ? Theme.accent-muted-ink : Theme.warning;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+                    }
+                }
+            }
+
+            Text {
+                text: root.subtitle;
+                font-size: 11.5px;
+                font-weight: 400;
+                letter-spacing: 0.1px;
+                color: Theme.text-secondary;
+                overflow: elide;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+    }
+
+    fs := FocusScope {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        focus-on-click: true;
+        focus-on-tab-navigation: true;
+        key-pressed(event) => {
+            if (event.text == Key.Space) {
+                root.clicked();
+                return accept;
+            }
+            if (event.text == Key.Return) {
+                root.clicked();
+                root.double-clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if (fs.has-focus) : FocusRing { radius: root.border-radius; ring-width: root.width; ring-height: root.height; }
+
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+        double-clicked => {
+            root.clicked();
+            root.double-clicked();
+        }
+        mouse-cursor: pointer;
+    }
+}
+
+component ConnectButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> secondary: false;
+    callback clicked();
+
+    height: 36px;
+    border-radius: 9px;
+    background: root.secondary
+        ? (root.enabled ? (ta.pressed ? Theme.surface-hover : (ta.has-hover ? Theme.surface-alt : Theme.surface)) : Theme.surface)
+        : (root.enabled ? (ta.pressed ? Theme.accent-pressed : (ta.has-hover ? Theme.accent-hover : Theme.accent)) : Theme.accent-soft);
+    border-width: 1px;
+    border-color: fs.has-focus
+        ? Theme.focus-ring
+        : (root.secondary ? Theme.border-strong : transparent);
+
+    forward-focus: fs;
     accessible-role: button;
     accessible-label: root.label;
     accessible-enabled: root.enabled;
     accessible-action-default => { if (root.enabled) { root.clicked(); } }
 
-    Text {
-        text: root.label;
-        color: root.enabled ? #06251f : #7fd8cb;
-        font-size: 14px;
-        font-weight: 700;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        accessible-role: none;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        alignment: center;
+        cross-axis-alignment: center;
+        Text {
+            text: root.label;
+            color: root.secondary
+                ? (root.enabled ? Theme.text-secondary : Theme.text-muted)
+                : (root.enabled ? Theme.accent-ink : Theme.accent-muted-ink);
+            font-size: root.secondary ? 12.5px : 13px;
+            font-weight: root.secondary ? 600 : 700;
+            letter-spacing: 0.15px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
     }
 
     fs := FocusScope {
@@ -270,207 +604,1339 @@ component ConnectButton inherits Rectangle {
 
     ta := TouchArea {
         clicked => { if (root.enabled) { root.clicked(); } }
-        mouse-cursor: pointer;
+        mouse-cursor: root.enabled ? pointer : default;
     }
 }
 
-// The launcher: pick a platform, choose a device, connect.
+component MiniToggleChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> dot: false;
+    callback clicked();
 
-// The menu bar: everything a user can reach, in one place. Kept as a plain
-// row of buttons rather than a native menu so the same code works on macOS,
-// Windows and Linux.
+    height: 26px;
+    horizontal-stretch: 1;
+    border-radius: 6px;
+    background: root.active
+        ? Theme.accent-soft
+        : (ta.has-hover ? Theme.surface-hover : Theme.surface-alt);
+    border-width: 1px;
+    border-color: root.active ? Theme.accent : (ta.has-hover ? Theme.border-strong : Theme.border);
 
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 5px;
+        alignment: center;
+        cross-axis-alignment: center;
+
+        if (root.dot) : Rectangle {
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            background: root.active ? Theme.accent : Theme.text-muted;
+        }
+
+        Text {
+            text: root.label;
+            font-size: 11px;
+            font-weight: root.active ? 600 : 500;
+            letter-spacing: 0.1px;
+            color: root.active ? Theme.accent-muted-ink : Theme.text-secondary;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component MiniActionPill inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> danger: false;
+    in property <bool> primary: false;
+    callback clicked();
+
+    height: 25px;
+    border-radius: 6px;
+    background: !root.enabled
+        ? Theme.surface
+        : (root.danger
+            ? (ta.has-hover ? Theme.danger-soft : Theme.surface-alt)
+            : (root.primary
+                ? (ta.has-hover ? Theme.accent-hover : Theme.accent)
+                : (ta.has-hover ? Theme.surface-hover : Theme.surface-alt)));
+    border-width: 1px;
+    border-color: !root.enabled
+        ? Theme.border
+        : (root.danger
+            ? Theme.danger
+            : (root.primary ? Theme.accent : (ta.has-hover ? Theme.border-strong : Theme.border)));
+
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        alignment: center;
+        cross-axis-alignment: center;
+
+        Text {
+            text: root.label;
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: 0.1px;
+            color: !root.enabled
+                ? Theme.text-muted
+                : (root.danger
+                    ? Theme.danger
+                    : (root.primary ? Theme.accent-ink : Theme.text-secondary));
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { if (root.enabled) { root.clicked(); } }
+    }
+}
+
+// ============================================================================
+// Launcher Window
+// ============================================================================
 export component AppWindow inherits Window {
     title: "Pantul";
     icon: @image-url("../../../assets/logo/icons/icon-256.png");
-    preferred-width: 360px;
-    min-width: 320px;
-    background: #13131b;
+    default-font-family: "Inter";
+    preferred-width: root.advanced-mode ? 600px : 490px;
+    min-width: root.advanced-mode ? 540px : 450px;
+    background: Theme.bg;
 
     in property <string> version;
+    in-out property <bool> advanced-mode: false;
     in-out property <int> platform: 0; // 0 = Android, 1 = iPhone / iPad
     in property <string> status-text;
-    /// Translated labels, set by Rust from the saved language.
+    in property <bool> status-is-hint: true;
+
+    // Translated labels
+    in property <string> label-mode-simple: "Simple";
+    in property <string> label-mode-advanced: "Advanced";
+    in property <string> label-tagline: "Low-latency Android & iOS screen mirroring";
     in property <string> label-android: "Android";
     in property <string> label-ios: "iPhone / iPad";
     in property <string> label-connect: "Connect";
-    in property <[string]> device-names;
-    in property <[string]> device-statuses;
-    in property <[bool]> device-ready;
-    in-out property <int> selected: -1;
-    /// The user changed the pairing code; Rust updates `pair-ready`.
-    callback pair-code-edited();
-    in-out property <bool> needs-pair-code: false;
-    in-out property <string> pair-code: "";
-    /// Set by Rust: the code has six digits and can be submitted.
-    in-out property <bool> pair-ready: false;
     in property <string> label-pair: "Pair";
-    /// True when an output folder is chosen; auto-screenshots need one.
-    in property <bool> output-dir-set: false;
-    /// True while `status-text` is the ordinary "pick a device" hint. Rust
-    /// clears it for errors, so a real failure is never hidden by the list.
-    in property <bool> status-is-hint: true;
     in property <string> label-preferences: "Preferences";
     in property <string> label-open-folder: "Open folder";
     in property <string> label-refresh: "Refresh";
     in property <string> label-airplay: "AirPlay";
+    in property <string> label-wifi-toggle: "+ Wi-Fi IP";
+    in property <string> label-wifi-placeholder: "192.168.1.20:5555";
+    in property <string> label-wifi-connect: "Link";
+
+    // Advanced Launcher translated labels
+    in property <string> label-quick-options: "Options";
+    in property <string> label-preset-eco: "Eco 720p";
+    in property <string> label-preset-balanced: "Balanced 1080p";
+    in property <string> label-preset-sharp: "Sharp 1440p";
+    in property <string> label-preset-native: "Native";
+    in property <string> label-preset-custom: "Custom";
+    in property <string> label-quick-audio: "Audio";
+    in property <string> label-quick-screen-off: "Screen Off";
+    in property <string> label-quick-stay-awake: "Stay Awake";
+    in property <string> label-quick-touches: "Touches";
+    in property <string> label-quick-read-only: "Read-Only";
+    in property <string> label-wifi-mode-connect: "Connect IP";
+    in property <string> label-wifi-mode-pair: "Pair + PIN";
+    in property <string> label-wifi-pair-placeholder: "192.168.1.20:37099";
+    in property <string> label-wifi-pin-placeholder: "6-digit PIN";
+    in property <string> label-search-placeholder: "Filter devices by name, model, or serial…";
+    in property <string> label-live-badge: "Live";
+    in property <string> label-focus-window: "Focus";
+    in property <string> label-stop-session: "Stop";
+    in property <string> label-connect-all: "Connect All";
+    in property <string> label-stop-all: "Stop All";
+    in property <string> label-usb-to-wifi: "USB → Wi-Fi";
+    in property <string> label-quick-shot: "Quick Shot";
+    in property <string> label-copy-id: "Copy ID";
+    in property <string> label-copy-ip: "Copy IP";
+    in property <string> label-rename-device: "Nickname";
+    in property <string> label-nickname-placeholder: "Custom device nickname…";
+    in property <string> label-apply: "Apply";
+    in property <string> label-diagnostics-title: "System & Network Diagnostics";
+    in property <string> label-diag-adb: "ADB Runtime";
+    in property <string> label-diag-host-ip: "Host LAN IP";
+    in property <string> label-diag-ios: "iOS & Xcode DDI";
+    in property <string> label-diag-updates: "Release Channel";
+    in property <string> label-check-updates: "Check Updates";
+
+    // Environment & Preset Summary Strip
+    in property <string> session-badge-text: "Idle";
+    in property <bool> has-active-sessions: false;
+    in property <int> ready-unmirrored-count: 0;
+    in property <string> daemon-title: "ADB";
+    in property <string> daemon-value: "Ready · :5037";
+    in property <bool> daemon-ok: true;
+    in property <string> stream-title: "Stream";
+    in property <string> stream-value: "1080p · 8M · 60fps · H.264";
+    in property <string> folder-title: "Captures";
+    in property <string> folder-value: "No capture folder";
+    in property <bool> output-dir-set: false;
+    in property <bool> airplay-active: false;
+
+    // Quick Options Drawer state
+    in-out property <bool> show-quick-options: false;
+    in property <string> active-preset: "balanced";
+    in property <bool> quick-audio: true;
+    in property <bool> quick-screen-off: false;
+    in property <bool> quick-stay-awake: true;
+    in property <bool> quick-show-touches: false;
+    in property <bool> quick-read-only: false;
+
+    // Diagnostics Drawer state
+    in-out property <bool> show-diagnostics: false;
+    in property <string> diag-adb: "—";
+    in property <string> diag-host-ip: "—";
+    in property <string> diag-ios-ddi: "—";
+    in property <string> diag-update-status: "—";
+    in property <bool> checking-updates: false;
+
+    // Rich device models + optional filter
+    in property <[DeviceEntry]> devices;
+    in property <[string]> device-names;
+    in property <[string]> device-statuses;
+    in property <[bool]> device-ready;
+    in property <int> total-unfiltered-devices: 0;
+    in-out property <string> device-filter: "";
+    in property <string> android-count-badge: "0";
+    in property <string> ios-count-badge: "0";
+    in-out property <int> selected: -1;
+
+    // Direct Wi-Fi IP:Port connect & Manual Pair bar
+    in-out property <bool> show-wifi-bar: false;
+    in-out property <bool> wifi-pair-mode: false;
+    in-out property <string> wifi-address: "";
+    in-out property <string> wifi-pair-address: "";
+    in-out property <string> wifi-pair-pin: "";
+    in property <[string]> remembered-endpoints;
+
+    // Pairing code bar (mDNS auto-discovered pairing)
+    in-out property <bool> needs-pair-code: false;
+    in-out property <string> pair-code: "";
+    in-out property <bool> pair-ready: false;
+
+    // Selected Device Inspector fields
+    in property <bool> inspector-visible: false;
+    in property <string> label-inspector-title: "Selected Device Details";
+    in property <string> label-inspector-serial: "Identifier";
+    in property <string> label-inspector-hardware: "Hardware";
+    in property <string> label-inspector-system: "System";
+    in property <string> label-inspector-display: "Display";
+    in property <string> label-inspector-transport: "Connection";
+    in property <string> label-inspector-caps: "Capabilities";
+    in property <string> inspector-raw-id: "";
+    in property <string> inspector-serial: "—";
+    in property <string> inspector-hardware: "—";
+    in property <string> inspector-system: "—";
+    in property <string> inspector-display: "—";
+    in property <string> inspector-transport: "—";
+    in property <string> inspector-ip: "";
+    in property <bool> inspector-ready: false;
+    in property <bool> inspector-is-live: false;
+    in property <bool> inspector-can-usb-to-wifi: false;
+    in-out property <bool> show-nickname-editor: false;
+    in-out property <string> inspector-nickname: "";
+    in property <bool> cap-video: true;
+    in property <bool> cap-audio: true;
+    in property <bool> cap-control: true;
+    in property <bool> cap-record: true;
+    in property <bool> cap-clipboard: true;
+    in property <bool> cap-autoshot: true;
 
     callback connect-requested();
+    callback connect-all-requested();
+    callback stop-all-requested();
+    callback focus-selected-requested();
+    callback stop-selected-requested();
     callback refresh-requested();
-    /// The platform tab changed: Rust reloads that platform's device list.
     callback platform-changed();
-    /// iOS only: start the AirPlay receiver (no Developer Mode needed).
     callback airplay-requested();
-    /// The user finished typing the pairing code.
+    callback pair-code-edited();
     callback pair-submitted();
+    callback wifi-connect-requested(string);
+    callback wifi-manual-pair-requested(string, string);
+    callback remembered-endpoint-removed(string);
+    callback preset-selected(string);
+    callback quick-toggle-changed(string, bool);
+    callback filter-changed(string);
+    callback usb-to-wifi-requested();
+    callback quick-shot-requested();
+    callback copy-inspector-requested(string);
+    callback copy-text-requested(string);
+    callback device-nickname-saved(string, string);
+    callback diagnostics-requested();
+    callback check-updates-requested();
     callback preferences-requested();
+    callback preferences-tab-requested(int);
     callback open-folder-requested();
+    callback selection-changed(int);
+    callback launcher-mode-selected(string);
 
     VerticalLayout {
-        padding: 12px;
-        spacing: 8px;
+        padding: 16px;
+        spacing: 11px;
 
-        // Title row.
-        Rectangle {
-            height: 22px;
-            background: transparent;
+        // 1. Brand & Quick Actions Header
+        HorizontalLayout {
+            height: 38px;
+            spacing: 10px;
+            cross-axis-alignment: center;
 
-            HorizontalLayout {
-                spacing: 7px;
-                alignment: stretch;
+            // Kaca Bias Brand Mark
+            Rectangle {
+                width: 36px;
+                height: 36px;
+                border-radius: 9px;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
 
-                Rectangle {
+                Path {
                     width: 18px;
                     height: 22px;
-
-                    Path {
-                        y: 1px;
-                        width: 18px;
-                        height: 20px;
-                        viewbox-x: 36;
-                        viewbox-y: 14;
-                        viewbox-width: 184;
-                        viewbox-height: 228;
-                        fill: #14b8a6;
-                        fill-rule: evenodd;
-                        commands: "M86 18 H170 C192.8 18 208 33.2 208 56 V200 C208 222.8 192.8 238 170 238 H86 C63.2 238 48 222.8 48 200 V56 C48 33.2 63.2 18 86 18 Z M72 58 A16 16 0 0 1 88 42 L169.3 42 A14.7 14.7 0 0 1 184 56.7 L184 69.93 A5 5 0 0 1 182.54 73.46 L80.54 175.46 A5 5 0 0 1 72 171.93 Z M90.07 214 A5 5 0 0 1 86.54 205.46 L175.46 116.54 A5 5 0 0 1 184 120.07 L184 141.93 A5 5 0 0 1 182.54 145.46 L115.46 212.54 A5 5 0 0 1 111.93 214 Z";
-                    }
-                }
-
-                Text {
-                    text: "Pantul";
-                    font-size: 16px;
-                    font-weight: 700;
-                    color: #f2f2f8;
-                    vertical-alignment: center;
-                }
-                Rectangle {}
-                Text {
-                    text: "v" + root.version;
-                    font-size: 10px;
-                    color: #6a6a7a;
-                    vertical-alignment: center;
-                }
-            }
-        }
-
-        // Platform tabs.
-        HorizontalLayout {
-            height: 30px;
-            spacing: 6px;
-
-            TabButton { label: root.label-android; active: root.platform == 0; clicked => {
-                if (root.platform != 0) {
-                    root.platform = 0;
-                    root.selected = -1;
-                    root.platform-changed();
-                }
-            } }
-            TabButton { label: root.label-ios; active: root.platform == 1; clicked => {
-                if (root.platform != 1) {
-                    root.platform = 1;
-                    root.selected = -1;
-                    root.platform-changed();
-                }
-            } }
-        }
-
-        // Device list.
-        // Grows with the device count (38 px rows + 4 px gaps + padding).
-        list := Rectangle {
-            height: root.device-names.length == 0
-                ? 64px
-                : root.device-names.length * 42px + 10px;
-            border-radius: 10px;
-            background: #191924;
-            border-width: 1px;
-            border-color: #262634;
-
-            // Shown whenever the list is empty, or when the message is more
-            // than the usual "pick a device" hint. Hiding it in a populated
-            // list is what let a real error sit behind the rows unseen.
-            if (root.device-names.length == 0
-                || (root.platform == 0 && !root.status-is-hint)) : Rectangle {
-                Text {
-                    text: root.status-text;
-                    color: #8a8a9a;
-                    font-size: 11px;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    wrap: word-wrap;
-                    x: 10px;
-                    width: parent.width - 20px;
+                    viewbox-x: 36;
+                    viewbox-y: 14;
+                    viewbox-width: 184;
+                    viewbox-height: 228;
+                    fill: Theme.accent;
+                    fill-rule: evenodd;
+                    commands: "M86 18 H170 C192.8 18 208 33.2 208 56 V200 C208 222.8 192.8 238 170 238 H86 C63.2 238 48 222.8 48 200 V56 C48 33.2 63.2 18 86 18 Z M72 58 A16 16 0 0 1 88 42 L169.3 42 A14.7 14.7 0 0 1 184 56.7 L184 69.93 A5 5 0 0 1 182.54 73.46 L80.54 175.46 A5 5 0 0 1 72 171.93 Z M90.07 214 A5 5 0 0 1 86.54 205.46 L175.46 116.54 A5 5 0 0 1 184 120.07 L184 141.93 A5 5 0 0 1 182.54 145.46 L115.46 212.54 A5 5 0 0 1 111.93 214 Z";
                 }
             }
 
             VerticalLayout {
-                padding: 5px;
-                spacing: 4px;
+                spacing: 2px;
+                alignment: center;
+                horizontal-stretch: 1;
 
-                for name[i] in root.device-names : DeviceRow {
-                    name: name;
-                    status: root.device-statuses[i];
-                    ready: root.device-ready[i];
-                    selected: root.selected == i;
-                    clicked => { root.selected = i; }
+                HorizontalLayout {
+                    spacing: 7px;
+                    alignment: start;
+                    cross-axis-alignment: center;
+
+                    Text {
+                        text: "Pantul";
+                        font-size: 16px;
+                        font-weight: 700;
+                        letter-spacing: 0.1px;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                    }
+
+                    if (root.advanced-mode) : Rectangle {
+                        height: 18px;
+                        border-radius: 5px;
+                        background: Theme.surface-alt;
+                        border-width: 1px;
+                        border-color: Theme.border;
+
+                        HorizontalLayout {
+                            padding-left: 6px;
+                            padding-right: 6px;
+                            alignment: center;
+                            cross-axis-alignment: center;
+                            Text {
+                                text: "v" + root.version;
+                                font-family: Theme.font-mono;
+                                font-size: 10px;
+                                font-weight: 500;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    text: root.label-tagline;
+                    font-size: 11.5px;
+                    font-weight: 400;
+                    letter-spacing: 0.1px;
+                    color: Theme.text-muted;
+                    overflow: elide;
+                }
+            }
+
+            // Live session status pill (always shown in Advanced; shown when active in Simple)
+            if (root.advanced-mode || root.has-active-sessions) : Rectangle {
+                height: 28px;
+                horizontal-stretch: 0;
+                border-radius: 14px;
+                background: root.has-active-sessions
+                    ? (sess-ta.has-hover ? Theme.surface-hover : Theme.accent-soft)
+                    : Theme.surface;
+                border-width: 1px;
+                border-color: root.has-active-sessions ? Theme.accent : Theme.border;
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 11px;
+                    spacing: 6px;
+                    alignment: center;
+                    cross-axis-alignment: center;
+
+                    Rectangle {
+                        width: 6px;
+                        height: 6px;
+                        border-radius: 3px;
+                        background: root.has-active-sessions ? Theme.accent : Theme.text-muted;
+                    }
+
+                    Text {
+                        text: root.session-badge-text;
+                        font-size: 11px;
+                        font-weight: 600;
+                        letter-spacing: 0.1px;
+                        color: root.has-active-sessions ? Theme.accent-muted-ink : Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                }
+
+                sess-ta := TouchArea {
+                    enabled: root.has-active-sessions;
+                    mouse-cursor: root.has-active-sessions ? pointer : default;
+                    clicked => { root.focus-selected-requested(); }
+                }
+            }
+
+            // Simple / Advanced Segmented Mode Switcher
+            Rectangle {
+                height: 30px;
+                horizontal-stretch: 0;
+                border-radius: 8px;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
+
+                HorizontalLayout {
+                    padding: 2px;
+                    spacing: 2px;
+                    cross-axis-alignment: center;
+
+                    Rectangle {
+                        height: 24px;
+                        border-radius: 6px;
+                        background: !root.advanced-mode
+                            ? Theme.accent-soft
+                            : (simple-ta.has-hover ? Theme.surface-alt : transparent);
+                        border-width: !root.advanced-mode ? 1px : 0px;
+                        border-color: Theme.accent;
+
+                        HorizontalLayout {
+                            padding-left: 9px;
+                            padding-right: 9px;
+                            alignment: center;
+                            cross-axis-alignment: center;
+                            Text {
+                                text: root.label-mode-simple;
+                                font-size: 11px;
+                                font-weight: !root.advanced-mode ? 600 : 500;
+                                letter-spacing: 0.1px;
+                                color: !root.advanced-mode ? Theme.accent-muted-ink : Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        simple-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                if (root.advanced-mode) {
+                                    root.show-quick-options = false;
+                                    root.show-diagnostics = false;
+                                    root.show-wifi-bar = false;
+                                    root.show-nickname-editor = false;
+                                    root.launcher-mode-selected("simple");
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 24px;
+                        border-radius: 6px;
+                        background: root.advanced-mode
+                            ? Theme.accent-soft
+                            : (adv-ta.has-hover ? Theme.surface-alt : transparent);
+                        border-width: root.advanced-mode ? 1px : 0px;
+                        border-color: Theme.accent;
+
+                        HorizontalLayout {
+                            padding-left: 9px;
+                            padding-right: 9px;
+                            alignment: center;
+                            cross-axis-alignment: center;
+                            Text {
+                                text: root.label-mode-advanced;
+                                font-size: 11px;
+                                font-weight: root.advanced-mode ? 600 : 500;
+                                letter-spacing: 0.1px;
+                                color: root.advanced-mode ? Theme.accent-muted-ink : Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        adv-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                if (!root.advanced-mode) {
+                                    root.launcher-mode-selected("advanced");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (root.advanced-mode) : IconButton {
+                name: "diag";
+                tip: root.label-diagnostics-title;
+                active: root.show-diagnostics;
+                action(s) => {
+                    root.show-diagnostics = !root.show-diagnostics;
+                    if (root.show-diagnostics) {
+                        root.diagnostics-requested();
+                    }
+                }
+                icon: "M 2.5 8 L 5.2 8 L 6.8 4 L 9.2 12 L 10.8 8 L 13.5 8";
+            }
+
+            if (root.advanced-mode || root.output-dir-set) : IconButton {
+                name: "folder";
+                tip: root.label-open-folder;
+                active: root.output-dir-set;
+                action(s) => {
+                    if (root.output-dir-set) {
+                        root.open-folder-requested();
+                    } else {
+                        root.preferences-tab-requested(2);
+                    }
+                }
+                icon: "M 2 4.5 L 6.2 4.5 L 7.6 6 L 14 6 L 14 12.5 L 2 12.5 Z";
+            }
+
+            IconButton {
+                name: "prefs";
+                tip: root.label-preferences;
+                action(s) => { root.preferences-requested(); }
+                icon: "M 8 5.5 A 2.5 2.5 0 1 0 8 10.5 A 2.5 2.5 0 1 0 8 5.5 M 8 2 L 8 3.6 M 8 12.4 L 8 14 M 2 8 L 3.6 8 M 12.4 8 L 14 8 M 3.8 3.8 L 5 5 M 11 11 L 12.2 12.2 M 12.2 3.8 L 11 5 M 5 11 L 3.8 12.2";
+            }
+        }
+
+        // 2. Environment & Preset Summary Strip (Advanced Mode only)
+        if (root.advanced-mode) : HorizontalLayout {
+            spacing: 8px;
+
+            SummaryChip {
+                horizontal-stretch: 2;
+                caption: root.daemon-title;
+                value: root.daemon-value;
+                ok: root.daemon-ok;
+                clickable: true;
+                clicked => { root.preferences-tab-requested(3); }
+            }
+
+            SummaryChip {
+                horizontal-stretch: 4;
+                caption: root.stream-title;
+                value: root.stream-value;
+                ok: true;
+                clickable: true;
+                clicked => { root.preferences-tab-requested(1); }
+            }
+
+            SummaryChip {
+                horizontal-stretch: 3;
+                caption: root.folder-title;
+                value: root.folder-value;
+                ok: root.output-dir-set;
+                clickable: true;
+                clicked => {
+                    if (root.output-dir-set) {
+                        root.open-folder-requested();
+                    } else {
+                        root.preferences-tab-requested(2);
+                    }
                 }
             }
         }
 
-        // Pairing code: shown only when the phone is waiting for one.
-        if (root.needs-pair-code) : Rectangle {
-            height: 38px;
+        // 3. Platform Tabs + Direct Wireless / AirPlay Toggle
+        HorizontalLayout {
+            height: 32px;
+            spacing: 6px;
+
+            TabButton {
+                horizontal-stretch: 1;
+                label: root.label-android;
+                badge: (root.advanced-mode || root.android-count-badge != "0") ? root.android-count-badge : "";
+                active: root.platform == 0;
+                clicked => {
+                    if (root.platform != 0) {
+                        root.platform = 0;
+                        root.selected = -1;
+                        root.platform-changed();
+                    }
+                }
+            }
+
+            TabButton {
+                horizontal-stretch: 1;
+                label: root.label-ios;
+                badge: (root.advanced-mode || root.ios-count-badge != "0") ? root.ios-count-badge : "";
+                active: root.platform == 1;
+                clicked => {
+                    if (root.platform != 1) {
+                        root.platform = 1;
+                        root.selected = -1;
+                        root.platform-changed();
+                    }
+                }
+            }
+
+            if (root.advanced-mode) : TabButton {
+                label: root.label-quick-options;
+                active: root.show-quick-options;
+                clicked => { root.show-quick-options = !root.show-quick-options; }
+            }
+
+            if (root.platform == 0 && (root.advanced-mode || root.show-wifi-bar)) : TabButton {
+                label: root.label-wifi-toggle;
+                active: root.show-wifi-bar;
+                clicked => { root.show-wifi-bar = !root.show-wifi-bar; }
+            }
+
+            if (root.platform == 1) : TabButton {
+                label: root.label-airplay;
+                active: root.airplay-active;
+                clicked => { root.airplay-requested(); }
+            }
+        }
+
+        // 3b. Collapsible Quick Options Drawer (Presets + Mirror Toggles)
+        if (root.advanced-mode && root.show-quick-options) : Rectangle {
             border-radius: 10px;
-            background: #191924;
+            background: Theme.surface;
             border-width: 1px;
-            border-color: #262634;
+            border-color: Theme.border;
+
+            VerticalLayout {
+                padding: 8px;
+                spacing: 6px;
+
+                HorizontalLayout {
+                    spacing: 5px;
+
+                    MiniToggleChip {
+                        label: root.label-preset-eco;
+                        active: root.active-preset == "eco";
+                        clicked => { root.preset-selected("eco"); }
+                    }
+                    MiniToggleChip {
+                        label: root.label-preset-balanced;
+                        active: root.active-preset == "balanced";
+                        clicked => { root.preset-selected("balanced"); }
+                    }
+                    MiniToggleChip {
+                        label: root.label-preset-sharp;
+                        active: root.active-preset == "sharp";
+                        clicked => { root.preset-selected("sharp"); }
+                    }
+                    MiniToggleChip {
+                        label: root.label-preset-native;
+                        active: root.active-preset == "native";
+                        clicked => { root.preset-selected("native"); }
+                    }
+                    if (root.active-preset == "custom") : MiniToggleChip {
+                        label: root.label-preset-custom;
+                        active: true;
+                        clicked => { root.preferences-tab-requested(1); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 5px;
+
+                    MiniToggleChip {
+                        dot: true;
+                        label: root.label-quick-audio;
+                        active: root.quick-audio;
+                        clicked => { root.quick-toggle-changed("audio-enabled", !root.quick-audio); }
+                    }
+                    MiniToggleChip {
+                        dot: true;
+                        label: root.label-quick-screen-off;
+                        active: root.quick-screen-off;
+                        clicked => { root.quick-toggle-changed("turn-screen-off", !root.quick-screen-off); }
+                    }
+                    MiniToggleChip {
+                        dot: true;
+                        label: root.label-quick-stay-awake;
+                        active: root.quick-stay-awake;
+                        clicked => { root.quick-toggle-changed("stay-awake", !root.quick-stay-awake); }
+                    }
+                    MiniToggleChip {
+                        dot: true;
+                        label: root.label-quick-touches;
+                        active: root.quick-show-touches;
+                        clicked => { root.quick-toggle-changed("show-touches", !root.quick-show-touches); }
+                    }
+                    MiniToggleChip {
+                        dot: true;
+                        label: root.label-quick-read-only;
+                        active: root.quick-read-only;
+                        clicked => { root.quick-toggle-changed("read-only", !root.quick-read-only); }
+                    }
+                }
+            }
+        }
+
+        // 3c. Collapsible System & Network Diagnostics Drawer
+        if (root.advanced-mode && root.show-diagnostics) : Rectangle {
+            border-radius: 10px;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.border;
+
+            VerticalLayout {
+                padding: 9px;
+                spacing: 7px;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: root.label-diagnostics-title;
+                        font-size: 11px;
+                        font-weight: 700;
+                        color: Theme.text-secondary;
+                        vertical-stretch: 0;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    MiniActionPill {
+                        label: root.label-check-updates;
+                        enabled: !root.checking-updates;
+                        clicked => { root.check-updates-requested(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Text { text: root.label-diag-adb; font-size: 10.5px; font-weight: 500; color: Theme.text-muted; }
+                        Text { text: root.diag-adb; font-size: 11.5px; font-weight: 600; color: Theme.text; overflow: elide; }
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        background: transparent;
+                        VerticalLayout {
+                            spacing: 2px;
+                            Text { text: root.label-diag-host-ip; font-size: 10.5px; font-weight: 500; color: Theme.text-muted; }
+                            Text {
+                                text: root.diag-host-ip;
+                                font-family: Theme.font-mono;
+                                font-size: 11.5px;
+                                font-weight: 500;
+                                color: ip-ta.has-hover ? Theme.accent : Theme.text;
+                                overflow: elide;
+                            }
+                        }
+                        ip-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.copy-text-requested(root.diag-host-ip); }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Text { text: root.label-diag-ios; font-size: 10.5px; font-weight: 500; color: Theme.text-muted; }
+                        Text { text: root.diag-ios-ddi; font-size: 11.5px; font-weight: 600; color: Theme.text; overflow: elide; }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Text { text: root.label-diag-updates; font-size: 10.5px; font-weight: 500; color: Theme.text-muted; }
+                        Text { text: root.diag-update-status; font-size: 11.5px; font-weight: 600; color: Theme.text; overflow: elide; }
+                    }
+                }
+            }
+        }
+
+        // 4. Optional Direct Wi-Fi Connect & Manual Pairing Bar (Android)
+        if (root.platform == 0 && root.show-wifi-bar) : Rectangle {
+            border-radius: 10px;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.border;
+
+            VerticalLayout {
+                padding: 8px;
+                spacing: 6px;
+
+                HorizontalLayout {
+                    spacing: 5px;
+
+                    MiniToggleChip {
+                        label: root.label-wifi-mode-connect;
+                        active: !root.wifi-pair-mode;
+                        clicked => { root.wifi-pair-mode = false; }
+                    }
+                    MiniToggleChip {
+                        label: root.label-wifi-mode-pair;
+                        active: root.wifi-pair-mode;
+                        clicked => { root.wifi-pair-mode = true; }
+                    }
+                }
+
+                if (!root.wifi-pair-mode) : HorizontalLayout {
+                    height: 30px;
+                    spacing: 8px;
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 7px;
+                        background: Theme.surface-alt;
+                        border-width: 1px;
+                        border-color: wifi-in.has-focus ? Theme.accent : Theme.border;
+
+                        HorizontalLayout {
+                            padding-left: 9px;
+                            padding-right: 9px;
+
+                            wifi-in := TextInput {
+                                text <=> root.wifi-address;
+                                font-family: Theme.font-mono;
+                                font-size: 12px;
+                                color: Theme.text;
+                                single-line: true;
+                                vertical-alignment: center;
+                                accepted => {
+                                    if (root.wifi-address != "") {
+                                        root.wifi-connect-requested(root.wifi-address);
+                                    }
+                                }
+                            }
+                        }
+
+                        if (root.wifi-address == "") : Text {
+                            x: 9px;
+                            text: root.label-wifi-placeholder;
+                            font-family: Theme.font-mono;
+                            font-size: 11.5px;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    ConnectButton {
+                        height: 30px;
+                        label: root.label-wifi-connect;
+                        enabled: root.wifi-address != "";
+                        clicked => { root.wifi-connect-requested(root.wifi-address); }
+                    }
+                }
+
+                if (root.wifi-pair-mode) : HorizontalLayout {
+                    height: 30px;
+                    spacing: 6px;
+
+                    Rectangle {
+                        horizontal-stretch: 2;
+                        border-radius: 7px;
+                        background: Theme.surface-alt;
+                        border-width: 1px;
+                        border-color: pair-addr-in.has-focus ? Theme.accent : Theme.border;
+
+                        HorizontalLayout {
+                            padding-left: 9px;
+                            padding-right: 9px;
+
+                            pair-addr-in := TextInput {
+                                text <=> root.wifi-pair-address;
+                                font-size: 12px;
+                                color: Theme.text;
+                                single-line: true;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        if (root.wifi-pair-address == "") : Text {
+                            x: 9px;
+                            text: root.label-wifi-pair-placeholder;
+                            font-size: 11px;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle {
+                        width: 96px;
+                        border-radius: 7px;
+                        background: Theme.surface-alt;
+                        border-width: 1px;
+                        border-color: pair-pin-in.has-focus ? Theme.accent : Theme.border;
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+
+                            pair-pin-in := TextInput {
+                                text <=> root.wifi-pair-pin;
+                                font-size: 12px;
+                                color: Theme.text;
+                                single-line: true;
+                                input-type: number;
+                                vertical-alignment: center;
+                                accepted => {
+                                    if (root.wifi-pair-address != "" && root.wifi-pair-pin != "") {
+                                        root.wifi-manual-pair-requested(root.wifi-pair-address, root.wifi-pair-pin);
+                                    }
+                                }
+                            }
+                        }
+
+                        if (root.wifi-pair-pin == "") : Text {
+                            x: 8px;
+                            text: root.label-wifi-pin-placeholder;
+                            font-size: 11px;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    ConnectButton {
+                        height: 30px;
+                        label: root.label-pair;
+                        enabled: root.wifi-pair-address != "" && root.wifi-pair-pin != "";
+                        clicked => {
+                            root.wifi-manual-pair-requested(root.wifi-pair-address, root.wifi-pair-pin);
+                        }
+                    }
+                }
+
+                if (root.remembered-endpoints.length > 0) : HorizontalLayout {
+                    spacing: 5px;
+                    alignment: start;
+
+                    for ep in root.remembered-endpoints : Rectangle {
+                        height: 22px;
+                        border-radius: 6px;
+                        background: Theme.surface-alt;
+                        border-width: 1px;
+                        border-color: Theme.border;
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 5px;
+                            spacing: 4px;
+                            cross-axis-alignment: center;
+
+                            Rectangle {
+                                background: transparent;
+                                Text {
+                                    text: ep;
+                                    font-family: Theme.font-mono;
+                                    font-size: 10.5px;
+                                    color: ep-ta.has-hover ? Theme.accent : Theme.text-secondary;
+                                    vertical-alignment: center;
+                                }
+                                ep-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.wifi-address = ep;
+                                        root.wifi-connect-requested(ep);
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                width: 15px;
+                                height: 15px;
+                                border-radius: 4px;
+                                background: rm-ta.has-hover ? Theme.danger-soft : transparent;
+
+                                Text {
+                                    text: "×";
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    color: rm-ta.has-hover ? Theme.danger : Theme.text-muted;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+
+                                rm-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.remembered-endpoint-removed(ep); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4b. Automatic Search / Filter Bar (when 4+ devices or active query)
+        if (root.total-unfiltered-devices >= 4 || root.device-filter != "") : Rectangle {
+            height: 30px;
+            border-radius: 8px;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: search-in.has-focus ? Theme.accent : Theme.border;
 
             HorizontalLayout {
                 padding-left: 10px;
-                padding-right: 4px;
+                padding-right: 8px;
+                spacing: 6px;
+
+                search-in := TextInput {
+                    text <=> root.device-filter;
+                    horizontal-stretch: 1;
+                    font-size: 12px;
+                    color: Theme.text;
+                    single-line: true;
+                    vertical-alignment: center;
+                    edited => { root.filter-changed(root.device-filter); }
+                }
+
+                if (root.device-filter != "") : MiniActionPill {
+                    label: "×";
+                    clicked => {
+                        root.device-filter = "";
+                        root.filter-changed("");
+                    }
+                }
+            }
+
+            if (root.device-filter == "") : Text {
+                x: 10px;
+                text: root.label-search-placeholder;
+                font-size: 11px;
+                color: Theme.text-muted;
+                vertical-alignment: center;
+            }
+        }
+
+        // 5. Device Cards List
+        Rectangle {
+            min-height: root.devices.length == 0 ? 96px : 74px;
+            preferred-height: root.devices.length == 0
+                ? 96px
+                : Math.min(root.devices.length * 65px + 9px, 255px);
+            border-radius: 11px;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.border;
+            clip: true;
+
+            if (root.devices.length == 0) : VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+                alignment: center;
+
+                Text {
+                    text: root.status-text;
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+
+                if (!root.advanced-mode && root.platform == 0 && !root.show-wifi-bar) : HorizontalLayout {
+                    alignment: center;
+                    MiniActionPill {
+                        label: root.label-wifi-toggle;
+                        clicked => { root.show-wifi-bar = true; }
+                    }
+                }
+            }
+
+            if (root.devices.length > 0) : Flickable {
+                width: 100%;
+                height: 100%;
+                content-height: rows-box.preferred-height;
+
+                rows-box := VerticalLayout {
+                    padding: 6px;
+                    spacing: 5px;
+
+                    for dev[i] in root.devices : DeviceRow {
+                        name: dev.name;
+                        subtitle: dev.subtitle;
+                        transport: dev.transport;
+                        transport-kind: dev.transport-kind;
+                        status: dev.status;
+                        live-label: root.label-live-badge;
+                        ready: dev.ready;
+                        live: dev.live;
+                        selected: root.selected == i;
+                        clicked => {
+                            root.selected = i;
+                            root.selection-changed(i);
+                        }
+                        double-clicked => {
+                            if (dev.live) {
+                                root.focus-selected-requested();
+                            } else if (dev.ready) {
+                                root.connect-requested();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 6. Selected Device Inspector Panel (Advanced Mode only)
+        if (root.advanced-mode && root.inspector-visible && root.selected >= 0 && root.devices.length > 0) : Rectangle {
+            border-radius: 10px;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.border;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 9px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    cross-axis-alignment: center;
+                    Text {
+                        text: root.label-inspector-title;
+                        font-size: 12px;
+                        font-weight: 600;
+                        letter-spacing: 0.1px;
+                        color: Theme.text-secondary;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Rectangle {
+                        height: 22px;
+                        border-radius: 5px;
+                        background: Theme.surface-alt;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        HorizontalLayout {
+                            padding-left: 7px;
+                            padding-right: 7px;
+                            alignment: center;
+                            cross-axis-alignment: center;
+                            Text {
+                                text: root.inspector-serial;
+                                font-family: Theme.font-mono;
+                                font-size: 10.5px;
+                                font-weight: 500;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                    MiniActionPill {
+                        label: root.label-rename-device;
+                        clicked => { root.show-nickname-editor = !root.show-nickname-editor; }
+                    }
+                }
+
+                if (root.show-nickname-editor) : HorizontalLayout {
+                    height: 28px;
+                    spacing: 6px;
+                    cross-axis-alignment: center;
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 6px;
+                        background: Theme.surface-alt;
+                        border-width: 1px;
+                        border-color: nick-in.has-focus ? Theme.accent : Theme.border;
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+
+                            nick-in := TextInput {
+                                text <=> root.inspector-nickname;
+                                font-size: 11.5px;
+                                color: Theme.text;
+                                single-line: true;
+                                vertical-alignment: center;
+                                accepted => {
+                                    root.device-nickname-saved(root.inspector-raw-id, root.inspector-nickname);
+                                    root.show-nickname-editor = false;
+                                }
+                            }
+                        }
+
+                        if (root.inspector-nickname == "") : Text {
+                            x: 8px;
+                            text: root.label-nickname-placeholder;
+                            font-size: 11.5px;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    MiniActionPill {
+                        primary: true;
+                        label: root.label-apply;
+                        clicked => {
+                            root.device-nickname-saved(root.inspector-raw-id, root.inspector-nickname);
+                            root.show-nickname-editor = false;
+                        }
+                    }
+                }
+
+                // 2x2 Hardware & Network Metadata Grid (prevents truncation)
+                HorizontalLayout {
+                    spacing: 14px;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 3px;
+                        Text { text: root.label-inspector-hardware; font-size: 10.5px; font-weight: 500; letter-spacing: 0.15px; color: Theme.text-muted; }
+                        Text { text: root.inspector-hardware; font-size: 12px; font-weight: 600; color: Theme.text; overflow: elide; }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 3px;
+                        Text { text: root.label-inspector-system; font-size: 10.5px; font-weight: 500; letter-spacing: 0.15px; color: Theme.text-muted; }
+                        Text { text: root.inspector-system; font-size: 12px; font-weight: 600; color: Theme.text; overflow: elide; }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 14px;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 3px;
+                        Text { text: root.label-inspector-display; font-size: 10.5px; font-weight: 500; letter-spacing: 0.15px; color: Theme.text-muted; }
+                        Text { text: root.inspector-display; font-size: 12px; font-weight: 600; color: Theme.text; overflow: elide; }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 3px;
+                        Text { text: root.label-inspector-transport; font-size: 10.5px; font-weight: 500; letter-spacing: 0.15px; color: Theme.text-muted; }
+                        Text { text: root.inspector-transport; font-size: 12px; font-weight: 600; color: Theme.text; overflow: elide; }
+                    }
+                }
+
+                HDivider {}
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+
+                    CapabilityBadge { label: "Video"; enabled: root.cap-video; }
+                    CapabilityBadge { label: "Audio"; enabled: root.cap-audio; }
+                    CapabilityBadge { label: "Input"; enabled: root.cap-control; }
+                    CapabilityBadge { label: "MP4 Rec"; enabled: root.cap-record; }
+                    CapabilityBadge { label: "Clipboard"; enabled: root.cap-clipboard; }
+                    CapabilityBadge { label: "Auto-Shot"; enabled: root.cap-autoshot; }
+                }
+
+                // Quick Device Actions Row
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+
+                    if (root.inspector-is-live) : MiniActionPill {
+                        primary: true;
+                        label: root.label-focus-window;
+                        clicked => { root.focus-selected-requested(); }
+                    }
+                    if (root.inspector-is-live) : MiniActionPill {
+                        danger: true;
+                        label: root.label-stop-session;
+                        clicked => { root.stop-selected-requested(); }
+                    }
+                    if (root.inspector-can-usb-to-wifi) : MiniActionPill {
+                        label: root.label-usb-to-wifi;
+                        clicked => { root.usb-to-wifi-requested(); }
+                    }
+                    MiniActionPill {
+                        label: root.label-quick-shot;
+                        enabled: root.inspector-ready;
+                        clicked => { root.quick-shot-requested(); }
+                    }
+                    MiniActionPill {
+                        label: root.label-copy-id;
+                        clicked => { root.copy-inspector-requested("id"); }
+                    }
+                    if (root.inspector-ip != "") : MiniActionPill {
+                        label: root.label-copy-ip;
+                        clicked => { root.copy-inspector-requested("ip"); }
+                    }
+                }
+            }
+        }
+
+        // 7. Pairing Code Input (shown when phone requests 6-digit wireless pairing)
+        if (root.needs-pair-code) : Rectangle {
+            height: 40px;
+            border-radius: 10px;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.accent;
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 6px;
                 spacing: 8px;
 
                 Text {
-                    text: "######";
-                    color: #6a6a7a;
+                    text: "PIN 6-digit:";
+                    color: Theme.text-secondary;
                     font-size: 12px;
+                    font-weight: 600;
                     vertical-alignment: center;
                 }
 
                 code := TextInput {
                     text <=> root.pair-code;
-                    width: 96px;
-                    height: 26px;
+                    horizontal-stretch: 1;
                     font-size: 15px;
-                    color: #f2f2f8;
+                    color: Theme.text;
                     single-line: true;
                     input-type: number;
+                    vertical-alignment: center;
                     edited => { root.pair-code-edited(); }
+                    accepted => {
+                        if (root.pair-ready) {
+                            root.pair-submitted();
+                        }
+                    }
                 }
 
                 ConnectButton {
+                    height: 28px;
+                    y: 5px;
                     label: root.label-pair;
-                    width: 76px;
                     enabled: root.pair-ready;
                     clicked => { root.pair-submitted(); }
                 }
@@ -478,63 +1944,98 @@ export component AppWindow inherits Window {
             init => { code.focus(); }
         }
 
-        // Status line: only speaks when there is something to say.
-        Text {
-            text: root.device-names.length == 0 ? root.status-text : "";
-            color: #8a8a9a;
-            font-size: 10px;
-            height: root.device-names.length == 0 ? 0px : 12px;
-            horizontal-alignment: center;
-            wrap: word-wrap;
-            overflow: elide;
+        // 8. Status Banner (always visible when populated list has an alert or hint)
+        if (root.devices.length > 0 && root.status-text != "") : Rectangle {
+            min-height: 26px;
+            border-radius: 8px;
+            background: root.status-is-hint ? transparent : Theme.warning-soft;
+            border-width: root.status-is-hint ? 0px : 1px;
+            border-color: Theme.warning;
+
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                padding-top: 4px;
+                padding-bottom: 4px;
+
+                Text {
+                    text: root.status-text;
+                    color: root.status-is-hint ? Theme.text-muted : Theme.warning;
+                    font-size: 11px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
         }
 
-        // Footer: refresh + connect.
+        // 9. Footer Controls
         HorizontalLayout {
-            height: 38px;
+            height: 36px;
             spacing: 8px;
 
             IconButton {
-                width: 38px;
-                height: 38px;
+                width: 36px;
+                height: 36px;
                 name: "refresh";
                 tip: root.label-refresh;
                 action(s) => { root.refresh-requested(); }
                 icon: "M 8 3 A 5 5 0 1 1 4 6 M 4 6 L 6 8 M 4 6 L 2 8";
             }
 
-            if (root.platform == 1) : IconButton {
-                width: 38px;
-                height: 38px;
-                name: "airplay";
-                tip: root.label-airplay;
-                action(s) => { root.airplay-requested(); }
-                icon: "M 3 12 L 13 12 M 8 5 L 8 9 M 5 8 A 4 4 0 1 0 11 8";
+            if (root.advanced-mode) : ConnectButton {
+                secondary: true;
+                label: root.label-preferences;
+                clicked => { root.preferences-requested(); }
+            }
+
+            if (root.advanced-mode && root.ready-unmirrored-count >= 2) : ConnectButton {
+                secondary: true;
+                label: root.label-connect-all;
+                clicked => { root.connect-all-requested(); }
+            }
+
+            if ((!root.advanced-mode || root.ready-unmirrored-count < 2) && root.has-active-sessions) : ConnectButton {
+                secondary: true;
+                label: root.label-stop-all;
+                clicked => { root.stop-all-requested(); }
             }
 
             ConnectButton {
-                label: root.label-connect;
-                enabled: root.selected >= 0;
-                clicked => { root.connect-requested(); }
+                label: (root.selected >= 0 && root.selected < root.devices.length && root.devices[root.selected].live)
+                    ? root.label-focus-window
+                    : root.label-connect;
+                enabled: root.selected >= 0 && root.selected < root.devices.length && (root.devices[root.selected].ready || root.devices[root.selected].live);
+                clicked => {
+                    if (root.selected >= 0 && root.selected < root.devices.length && root.devices[root.selected].live) {
+                        root.focus-selected-requested();
+                    } else {
+                        root.connect-requested();
+                    }
+                }
                 horizontal-stretch: 1;
             }
         }
     }
 }
 
-// The mirrored screen itself: nothing but the picture. The controls live
-// in a separate floating panel (ControlPanel) next to this window.
+// ============================================================================
+// Mirror Window
+// ============================================================================
 export component MirrorWindow inherits Window {
     title: "Pantul";
     icon: @image-url("../../../assets/logo/icons/icon-256.png");
+    default-font-family: "Inter";
     preferred-width: 380px;
     preferred-height: 800px;
     min-width: 160px;
     min-height: 120px;
+    always-on-top: root.pin-on-top;
     background: #000000;
 
     in property <string> device-label;
     in property <string> status-text;
+    in property <bool> pin-on-top: false;
     in-out property <int> capture-width: 0;
     in-out property <int> capture-height: 0;
 
@@ -545,68 +2046,73 @@ export component MirrorWindow inherits Window {
 
         if (root.capture-width == 0) : Text {
             text: root.status-text;
-            color: #6a6a7a;
+            color: #9090a4;
             font-size: 12px;
             horizontal-alignment: center;
             vertical-alignment: center;
+            wrap: word-wrap;
+            width: parent.width - 32px;
         }
     }
 }
 
-// A rail button: icon plus a visible label, so every control explains itself
-// without a popup (tooltips render inside this window and would clip).
-//
-// Two glyphs being similar no longer matters: the word beside the icon is what
-// the user reads, and it is what a screen reader announces.
+// ============================================================================
+// Floating Control Rail
+// ============================================================================
 component RailButton inherits Rectangle {
     in property <string> icon;
     in property <string> name;
     in property <string> label;
-    in property <bool> danger;
-    /// Rendered muted when the action cannot work yet (no output folder).
-    /// Muted, not faded: a faded label cannot be read, and these buttons still
-    /// take the user to the setting that fixes them.
+    in property <bool> danger: false;
+    in property <bool> active: false;
     in property <bool> dim: false;
+    in property <bool> compact: false;
     callback action(string);
 
-    width: 116px;
-    height: 28px;
+    width: root.compact ? 40px : 116px;
+    height: root.compact ? 32px : 28px;
     border-radius: 7px;
-    // Each button keeps its own chip; only the window behind them is
-    // transparent.
-    background: ta.pressed ? #2e4a46 : (ta.has-hover ? #262634 : #1c1c28);
+    background: root.active
+        ? Theme.accent-soft
+        : (ta.pressed ? Theme.surface-hover : (ta.has-hover ? Theme.surface-alt : Theme.surface));
     border-width: 1px;
-    border-color: fs.has-focus ? #e7fffb : (ta.has-hover ? #3a3a52 : #262634);
+    border-color: fs.has-focus
+        ? Theme.focus-ring
+        : (root.danger
+            ? Theme.danger
+            : (root.active ? Theme.accent : (ta.has-hover ? Theme.border-strong : Theme.border)));
 
     forward-focus: fs;
-
     accessible-role: button;
     accessible-label: root.label;
     accessible-action-default => { root.action(root.name); }
 
-    // Left-packed, so every row shares one icon column and one label column.
-    // Centring the pair made the icon drift left or right per row, which is
-    // what read as ragged.
     HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 6px;
-        spacing: 7px;
-        alignment: start;
+        padding-left: root.compact ? 0px : 8px;
+        padding-right: root.compact ? 0px : 6px;
+        spacing: root.compact ? 0px : 7px;
+        alignment: root.compact ? center : start;
         cross-axis-alignment: center;
 
-        // Fixed box: the icon never shrinks, so its column stays straight.
         Icon {
             d: root.icon;
-            tint: root.danger ? #f87171 : (root.dim ? #8a8a9a : (ta.has-hover ? #ffffff : #d2d2de));
+            tint: root.danger
+                ? Theme.danger
+                : (root.active
+                    ? Theme.accent
+                    : (root.dim ? Theme.text-muted : (ta.has-hover ? Theme.text : Theme.text-secondary)));
             width: 16px;
             height: 16px;
             accessible-role: none;
         }
 
-        Text {
+        if (!root.compact) : Text {
             text: root.label;
-            color: root.danger ? #f87171 : (root.dim ? #8a8a9a : #d2d2de);
+            color: root.danger
+                ? Theme.danger
+                : (root.active ? Theme.accent-muted-ink : (root.dim ? Theme.text-muted : Theme.text-secondary));
             font-size: 11px;
+            font-weight: root.active ? 700 : 500;
             vertical-alignment: center;
             overflow: elide;
             horizontal-stretch: 1;
@@ -641,46 +2147,31 @@ component RailButton inherits Rectangle {
     }
 }
 
-// A separator between button groups: full column width, vertically centred.
-component HDivider inherits Rectangle {
-    height: 1px;
-    horizontal-stretch: 1;
-    background: #2e2e40;
-}
-
-// Floating control rail: frameless, always on top, parked to the right of the
-// mirror window and attached to it at the OS level (it follows moves and
-// miniaturizes with the mirror). Every button carries a visible label, so no
-// popup is needed. Navigation sits at the bottom, nearest the user's hand.
 export component ControlPanel inherits Window {
     title: "Pantul controls";
+    default-font-family: "Inter";
     no-frame: true;
     always-on-top: true;
     background: transparent;
 
-    /// True while a recording runs: the record button turns red.
-    in property <bool> recording;
-    /// True while auto-screenshots watch for screen changes.
-    in property <bool> auto-shot;
-    /// Whether the source accepts input back (Android and iOS CoreDevice do;
-    /// AirPlay is receive-only).
+    in property <bool> recording: false;
+    in property <bool> auto-shot: false;
+    in property <bool> muted: false;
+    in property <bool> has-audio: true;
     in property <bool> device-control: true;
-    /// True when the controlled device is an iPhone/iPad (hides Android-only
-    /// controls such as scrcpy screen rotation).
     in property <bool> ios: false;
-    /// Whether screenshots work for this source (a frame we can grab).
     in property <bool> capture: true;
-    /// Whether recording works: it remuxes the device's own bitstream, which
-    /// needs a scrcpy session and is therefore Android-only.
     in property <bool> record: true;
-    /// Whether the clipboard can be pushed to the device.
     in property <bool> clipboard: true;
-    /// Whether an output folder is chosen. Capture writes files, so without
-    /// one these buttons would only produce an error.
     in property <bool> output-dir-set: false;
 
-    // Translated label for each rail button, so the icon is never the only
-    // thing naming an action. Set by Rust from the saved language.
+    // Telemetry & layout preferences
+    in property <bool> show-info: true;
+    in property <bool> compact: false;
+    in property <string> info-device: "";
+    in property <string> info-stream: "—";
+
+    // Translated rail labels
     in property <string> label-close: "Close";
     in property <string> label-rotate: "Rotate";
     in property <string> label-full: "Fullscreen";
@@ -690,6 +2181,8 @@ export component ControlPanel inherits Window {
     in property <string> label-auto-shot: "Auto-shot";
     in property <string> label-clip: "Clipboard";
     in property <string> label-sound: "Sound";
+    in property <string> label-muted: "Muted";
+    in property <string> label-notify: "Notify";
     in property <string> label-vol-up: "Vol up";
     in property <string> label-vol-down: "Vol down";
     in property <string> label-power: "Power";
@@ -704,206 +2197,980 @@ export component ControlPanel inherits Window {
         spacing: 3px;
         alignment: center;
 
-        // Session + view actions.
-        RailButton { name: "close"; label: root.label-close; danger: true; action(s) => { root.toolbar-action(s); }
-            icon: "M 3 3 L 13 13 M 13 3 L 3 13"; }
-        // Android rotates through scrcpy; iOS has no such command, so the
-        // button would only log a refusal.
-        if (root.device-control && !root.ios) : RailButton { name: "rotate"; label: root.label-rotate; action(s) => { root.toolbar-action(s); }
-            icon: "M 8 3 A 5 5 0 1 0 13 8 M 13 5 L 13 8 L 10 8"; }
-        RailButton { name: "full"; label: root.label-full; action(s) => { root.toolbar-action(s); }
-            icon: "M 2 6 L 2 2 L 6 2 M 10 2 L 14 2 L 14 6 M 14 10 L 14 14 L 10 14 M 6 14 L 2 14 L 2 10"; }
-        if (root.capture) : RailButton { name: "autosize"; label: root.label-autosize; action(s) => { root.toolbar-action(s); }
-            icon: "M 2 5 L 5 5 L 5 2 M 14 5 L 11 5 L 11 2 M 14 11 L 11 11 L 11 14 M 2 11 L 5 11 L 5 14 M 6.5 6.5 L 9.5 6.5 L 9.5 9.5 L 6.5 9.5 Z"; }
-        if (root.capture && root.record) : RailButton { name: "record"; label: root.label-record; danger: root.recording; dim: !root.output-dir-set; action(s) => { root.toolbar-action(s); }
-            // Ring with a centre mark: a circle alone collided with Home and Power.
-            icon: root.recording
-                ? "M 8 3.5 A 4.5 4.5 0 1 0 8 12.5 A 4.5 4.5 0 1 0 8 3.5 M 6 6 L 10 6 L 10 10 L 6 10 Z"
-                : "M 8 3.5 A 4.5 4.5 0 1 0 8 12.5 A 4.5 4.5 0 1 0 8 3.5 M 8 6.5 A 1.5 1.5 0 1 0 8 9.5 A 1.5 1.5 0 1 0 8 6.5"; }
-        if (root.capture) : RailButton { name: "shot"; label: root.label-shot; dim: !root.output-dir-set; action(s) => { root.toolbar-action(s); }
-            // A camera: body, lens and a viewfinder bump, so it reads apart from Clipboard.
-            icon: "M 2 5 L 5 5 L 6 3 L 10 3 L 11 5 L 14 5 L 14 13 L 2 13 Z M 8 6.5 A 2 2 0 1 0 8 10.5 A 2 2 0 1 0 8 6.5"; }
-        // Auto-screenshots: red frame while watching for screen changes.
+        // Live telemetry card (when enabled in Preferences)
+        if (root.show-info) : Rectangle {
+            width: root.compact ? 40px : 116px;
+            border-radius: 7px;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: root.recording ? Theme.danger : (root.auto-shot ? Theme.accent : Theme.border);
+
+            VerticalLayout {
+                padding-left: root.compact ? 3px : 7px;
+                padding-right: root.compact ? 3px : 7px;
+                padding-top: 5px;
+                padding-bottom: 5px;
+                spacing: 2px;
+
+                if (!root.compact && root.info-device != "") : Text {
+                    text: root.info-device;
+                    font-size: 10px;
+                    font-weight: 700;
+                    color: Theme.text;
+                    overflow: elide;
+                }
+
+                Text {
+                    text: root.info-stream;
+                    font-size: root.compact ? 8px : 9px;
+                    font-weight: 600;
+                    color: Theme.text-muted;
+                    horizontal-alignment: root.compact ? center : left;
+                    overflow: elide;
+                }
+
+                if (root.recording || root.auto-shot) : Text {
+                    text: root.compact
+                        ? (root.recording ? "REC" : "AUT")
+                        : (root.recording && root.auto-shot ? "● REC · AUTO" : (root.recording ? "● REC" : "● AUTO"));
+                    font-size: 9px;
+                    font-weight: 700;
+                    color: root.recording ? Theme.danger : Theme.accent;
+                    horizontal-alignment: root.compact ? center : left;
+                }
+            }
+        }
+
+        // Session + view actions
+        RailButton {
+            compact: root.compact;
+            name: "close";
+            label: root.label-close;
+            danger: true;
+            action(s) => { root.toolbar-action(s); }
+            icon: "M 3 3 L 13 13 M 13 3 L 3 13";
+        }
+        if (root.device-control && !root.ios) : RailButton {
+            compact: root.compact;
+            name: "rotate";
+            label: root.label-rotate;
+            action(s) => { root.toolbar-action(s); }
+            icon: "M 8 3 A 5 5 0 1 0 13 8 M 13 5 L 13 8 L 10 8";
+        }
+        RailButton {
+            compact: root.compact;
+            name: "full";
+            label: root.label-full;
+            action(s) => { root.toolbar-action(s); }
+            icon: "M 2 6 L 2 2 L 6 2 M 10 2 L 14 2 L 14 6 M 14 10 L 14 14 L 10 14 M 6 14 L 2 14 L 2 10";
+        }
         if (root.capture) : RailButton {
-            name: "auto-shot";
-            label: root.label-auto-shot;
-            danger: root.auto-shot;
+            compact: root.compact;
+            name: "autosize";
+            label: root.label-autosize;
+            action(s) => { root.toolbar-action(s); }
+            icon: "M 2 5 L 5 5 L 5 2 M 14 5 L 11 5 L 11 2 M 14 11 L 11 11 L 11 14 M 2 11 L 5 11 L 5 14 M 6.5 6.5 L 9.5 6.5 L 9.5 9.5 L 6.5 9.5 Z";
+        }
+        if (root.capture && root.record) : RailButton {
+            compact: root.compact;
+            name: "record";
+            label: root.label-record;
+            danger: root.recording;
             dim: !root.output-dir-set;
             action(s) => { root.toolbar-action(s); }
-            // A monitor with a change marker, distinct from Clipboard's box.
+            icon: root.recording
+                ? "M 8 3.5 A 4.5 4.5 0 1 0 8 12.5 A 4.5 4.5 0 1 0 8 3.5 M 6 6 L 10 6 L 10 10 L 6 10 Z"
+                : "M 8 3.5 A 4.5 4.5 0 1 0 8 12.5 A 4.5 4.5 0 1 0 8 3.5 M 8 6.5 A 1.5 1.5 0 1 0 8 9.5 A 1.5 1.5 0 1 0 8 6.5";
+        }
+        if (root.capture) : RailButton {
+            compact: root.compact;
+            name: "shot";
+            label: root.label-shot;
+            dim: !root.output-dir-set;
+            action(s) => { root.toolbar-action(s); }
+            icon: "M 2 5 L 5 5 L 6 3 L 10 3 L 11 5 L 14 5 L 14 13 L 2 13 Z M 8 6.5 A 2 2 0 1 0 8 10.5 A 2 2 0 1 0 8 6.5";
+        }
+        if (root.capture) : RailButton {
+            compact: root.compact;
+            name: "auto-shot";
+            label: root.label-auto-shot;
+            active: root.auto-shot;
+            dim: !root.output-dir-set;
+            action(s) => { root.toolbar-action(s); }
             icon: root.auto-shot
                 ? "M 2 3.5 L 14 3.5 L 14 11.5 L 2 11.5 Z M 5 14 L 11 14 M 8 11.5 L 8 14 M 7 6 L 7 9 L 10 9"
                 : "M 2 3.5 L 14 3.5 L 14 11.5 L 2 11.5 Z M 5 14 L 11 14 M 8 11.5 L 8 14 M 4.5 7.5 L 7 7.5 L 8.5 5.5 L 10 9 L 11 7.5";
         }
-        if (root.clipboard) : RailButton { name: "clip"; label: root.label-clip; action(s) => { root.toolbar-action(s); }
-            icon: "M 6 2 L 10 2 L 10 4 L 6 4 Z M 4 3 L 12 3 L 12 14 L 4 14 Z"; }
-        if (root.capture) : RailButton { name: "sound"; label: root.label-sound; action(s) => { root.toolbar-action(s); }
-            icon: "M 3 6 L 6 6 L 9 3 L 9 13 L 6 10 L 3 10 Z M 11 5 A 4 4 0 0 1 11 11"; }
+        if (root.clipboard) : RailButton {
+            compact: root.compact;
+            name: "clip";
+            label: root.label-clip;
+            action(s) => { root.toolbar-action(s); }
+            icon: "M 6 2 L 10 2 L 10 4 L 6 4 Z M 4 3 L 12 3 L 12 14 L 4 14 Z";
+        }
+        if (root.capture && !root.ios && root.has-audio) : RailButton {
+            compact: root.compact;
+            name: "sound";
+            label: root.muted ? root.label-muted : root.label-sound;
+            danger: root.muted;
+            action(s) => { root.toolbar-action(s); }
+            icon: root.muted
+                ? "M 3 6 L 6 6 L 9 3 L 9 13 L 6 10 L 3 10 Z M 11.5 6 L 14.5 10 M 14.5 6 L 11.5 10"
+                : "M 3 6 L 6 6 L 9 3 L 9 13 L 6 10 L 3 10 Z M 11 5 A 4 4 0 0 1 11 11";
+        }
+        if (root.device-control && !root.ios) : RailButton {
+            compact: root.compact;
+            name: "notify";
+            label: root.label-notify;
+            action(s) => { root.toolbar-action(s); }
+            icon: "M 3 4 L 13 4 M 8 6.5 L 8 12.5 M 5.5 10 L 8 12.5 L 10.5 10";
+        }
 
         if (root.device-control) : HDivider {}
 
-        // Device keys, as they read on each platform.
-        if (root.device-control) : RailButton { name: "vol-up"; label: root.label-vol-up; action(s) => { root.toolbar-action(s); }
-            icon: "M 2 6 L 5 6 L 8 3 L 8 13 L 5 10 L 2 10 Z M 11 5 L 15 5 M 13 3 L 13 7"; }
-        if (root.device-control) : RailButton { name: "vol-down"; label: root.label-vol-down; action(s) => { root.toolbar-action(s); }
-            icon: "M 2 6 L 5 6 L 8 3 L 8 13 L 5 10 L 2 10 Z M 11 5 L 15 5"; }
-        // Android switches the screen off; on iOS the power button is also
-        // the lock/wake button, which is the same idea.
-        if (root.device-control) : RailButton { name: "power"; label: root.label-power; action(s) => { root.toolbar-action(s); }
-            icon: "M 8 2 L 8 8 M 4.7 4.2 A 5 5 0 1 0 11.3 4.2"; }
-
-        Rectangle { vertical-stretch: 1; }
+        if (root.device-control) : RailButton {
+            compact: root.compact;
+            name: "vol-up";
+            label: root.label-vol-up;
+            action(s) => { root.toolbar-action(s); }
+            icon: "M 2 6 L 5 6 L 8 3 L 8 13 L 5 10 L 2 10 Z M 11 5 L 15 5 M 13 3 L 13 7";
+        }
+        if (root.device-control) : RailButton {
+            compact: root.compact;
+            name: "vol-down";
+            label: root.label-vol-down;
+            action(s) => { root.toolbar-action(s); }
+            icon: "M 2 6 L 5 6 L 8 3 L 8 13 L 5 10 L 2 10 Z M 11 5 L 15 5";
+        }
+        if (root.device-control) : RailButton {
+            compact: root.compact;
+            name: "power";
+            label: root.label-power;
+            action(s) => { root.toolbar-action(s); }
+            icon: "M 8 2 L 8 8 M 4.7 4.2 A 5 5 0 1 0 11.3 4.2";
+        }
 
         if (root.device-control) : HDivider {}
 
-        // Navigation, last so it is nearest the user's hand. Both platforms get
-        // the same three buttons; only what they send differs. On iOS, back is
-        // a left-edge swipe, home presses Consumer Menu, and recents
-        // double-presses Consumer Menu to open the app switcher.
-        if (root.device-control) : RailButton { name: "back"; label: root.label-back; action(s) => { root.toolbar-action(s); }
-            icon: "M 11 3 L 4 8 L 11 13 Z"; }
-        if (root.device-control) : RailButton { name: "home"; label: root.label-home; action(s) => { root.toolbar-action(s); }
-            // A house, not a circle: the circle read as Record and Power too.
-            icon: "M 2 7.5 L 8 2.5 L 14 7.5 M 4 7 L 4 13 L 12 13 L 12 7 M 7 13 L 7 9.5 L 9 9.5 L 9 13"; }
-        if (root.device-control) : RailButton { name: "recents"; label: root.label-recents; action(s) => { root.toolbar-action(s); }
-            icon: "M 3.5 3.5 L 12.5 3.5 L 12.5 12.5 L 3.5 12.5 Z"; }
+        if (root.device-control) : RailButton {
+            compact: root.compact;
+            name: "back";
+            label: root.label-back;
+            action(s) => { root.toolbar-action(s); }
+            icon: "M 11 3 L 4 8 L 11 13 Z";
+        }
+        if (root.device-control) : RailButton {
+            compact: root.compact;
+            name: "home";
+            label: root.label-home;
+            action(s) => { root.toolbar-action(s); }
+            icon: "M 2 7.5 L 8 2.5 L 14 7.5 M 4 7 L 4 13 L 12 13 L 12 7 M 7 13 L 7 9.5 L 9 9.5 L 9 13";
+        }
+        if (root.device-control) : RailButton {
+            compact: root.compact;
+            name: "recents";
+            label: root.label-recents;
+            action(s) => { root.toolbar-action(s); }
+            icon: "M 3.5 3.5 L 12.5 3.5 L 12.5 12.5 L 3.5 12.5 Z";
+        }
     }
 }
 
+// ============================================================================
+// Preferences Building Blocks
+// ============================================================================
+component ChoicePill inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected: false;
+    callback clicked();
 
+    height: 28px;
+    horizontal-stretch: 1;
+    border-radius: 7px;
+    background: root.selected ? Theme.accent : (ta.has-hover ? Theme.surface-hover : Theme.surface-alt);
+    border-width: 1px;
+    border-color: root.selected ? Theme.accent : Theme.border;
 
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        Text {
+            text: root.label;
+            font-size: 11px;
+            font-weight: root.selected ? 700 : 500;
+            color: root.selected ? Theme.accent-ink : Theme.text-secondary;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
 
-// Preferences: the settings a user can change. Currently the output folder,
-// which auto-screenshots require before they will start.
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ToggleRow inherits Rectangle {
+    in property <string> title;
+    in property <string> hint;
+    in property <bool> checked: false;
+    callback toggled(bool);
+
+    min-height: 48px;
+    border-radius: 9px;
+    background: ta.has-hover ? Theme.surface-alt : Theme.surface;
+    border-width: 1px;
+    border-color: Theme.border;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 12px;
+        cross-axis-alignment: center;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            alignment: center;
+
+            Text {
+                text: root.title;
+                font-size: 12px;
+                font-weight: 600;
+                color: Theme.text;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.hint;
+                font-size: 10.5px;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+        }
+
+        // Pill switch
+        Rectangle {
+            width: 38px;
+            height: 22px;
+            border-radius: 11px;
+            background: root.checked ? Theme.accent : Theme.surface-hover;
+            border-width: 1px;
+            border-color: root.checked ? Theme.accent : Theme.border-strong;
+
+            Rectangle {
+                x: root.checked ? 18px : 2px;
+                y: 2px;
+                width: 16px;
+                height: 16px;
+                border-radius: 8px;
+                background: root.checked ? Theme.accent-ink : Theme.text-secondary;
+                animate x { duration: 120ms; easing: ease-out; }
+            }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(!root.checked); }
+    }
+}
+
+component SettingCard inherits Rectangle {
+    in property <string> title;
+    in property <string> hint: "";
+
+    border-radius: 10px;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.border;
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+
+        VerticalLayout {
+            spacing: 2px;
+            Text {
+                text: root.title;
+                font-size: 12px;
+                font-weight: 700;
+                color: Theme.text;
+            }
+            if (root.hint != "") : Text {
+                text: root.hint;
+                font-size: 10px;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+        }
+
+        @children
+    }
+}
+
+// ============================================================================
+// Preferences Window (4-Tab Customization Suite)
+// ============================================================================
 export component PreferencesWindow inherits Window {
     title: "Pantul Preferences";
     icon: @image-url("../../../assets/logo/icons/icon-256.png");
-    preferred-width: 420px;
-    min-width: 380px;
-    background: #13131b;
+    default-font-family: "Inter";
+    preferred-width: 580px;
+    preferred-height: 540px;
+    min-width: 480px;
+    min-height: 440px;
+    background: Theme.bg;
 
-    in property <string> output-dir;
-    /// Empty when the folder has not been chosen yet.
-    in property <bool> output-dir-set;
+    in-out property <int> active-tab: 0; // 0 = General, 1 = Stream, 2 = Capture, 3 = Connection
     in property <string> status-text;
+
+    // Header & Tab labels
     in property <string> label-title: "Preferences";
-    in property <string> label-output: "Screenshot folder";
-    in property <string> label-output-hint: "Recordings and auto-screenshots are saved here.";
-    in property <string> label-choose: "Choose…";
+    in property <string> label-tab-general: "General";
+    in property <string> label-tab-stream: "Stream";
+    in property <string> label-tab-capture: "Capture";
+    in property <string> label-tab-connection: "Connection";
+    in property <string> label-reset: "Reset Defaults";
     in property <string> label-close: "Done";
 
+    // Tab 0: General & Appearance
+    in property <string> label-launcher-mode: "Launcher Interface Mode";
+    in property <string> label-launcher-mode-hint: "Simple keeps the screen clean for everyday mirroring; Advanced unlocks full diagnostics & controls.";
+    in property <string> label-mode-simple-desc: "Simple (Easy)";
+    in property <string> label-mode-advanced-desc: "Advanced (Full)";
+    in property <string> current-launcher-mode: "simple";
+
+    in property <string> label-lang: "Interface Language";
+    in property <string> label-lang-hint: "Updates labels, status messages, and menus immediately.";
+    in property <int> current-lang: 0; // 0 = en, 1 = id
+
+    in property <string> label-theme: "Color Theme";
+    in property <string> label-theme-dark: "Obsidian Dark";
+    in property <string> label-theme-midnight: "Midnight Slate";
+    in property <string> label-theme-light: "Crisp Light";
+    in property <int> current-theme: 0; // 0 = dark, 1 = midnight, 2 = light
+
+    in property <string> label-window-scale: "Default Mirror Window Size";
+    in property <string> label-scale-compact: "Compact (560 px)";
+    in property <string> label-scale-balanced: "Balanced (720 px)";
+    in property <string> label-scale-large: "Large (900 px)";
+    in property <string> label-scale-native: "Fit Monitor";
+    in property <int> current-window-scale: 720; // 560, 720, 900, 0
+
+    in property <string> label-always-on-top: "Keep mirror windows always on top";
+    in property <string> label-always-on-top-hint: "Pin mirrored screens above other desktop windows.";
+    in property <bool> mirror-always-on-top: false;
+
+    in property <string> label-hide-launcher: "Hide launcher when mirroring starts";
+    in property <string> label-hide-launcher-hint: "Automatically minimize the picker until mirrors close.";
+    in property <bool> hide-launcher-on-connect: false;
+
+    in property <string> label-show-rail-info: "Show live telemetry on control rail";
+    in property <string> label-show-rail-info-hint: "Display resolution, codec, and active capture status.";
+    in property <bool> show-rail-info: true;
+
+    in property <string> label-compact-rail: "Compact control rail (icons only)";
+    in property <string> label-compact-rail-hint: "Slim down the floating sidebar beside the mirror.";
+    in property <bool> compact-rail: false;
+
+    in property <string> label-startup-tab: "Default Launcher Tab";
+    in property <string> label-startup-last: "Last Used";
+    in property <string> label-startup-android: "Android";
+    in property <string> label-startup-ios: "iPhone / iPad";
+    in property <string> current-startup-tab: "last";
+
+    in property <string> label-check-updates-startup: "Check for updates automatically on startup";
+    in property <string> label-check-updates-startup-hint: "Queries GitHub Releases in the background without blocking launch.";
+    in property <bool> check-updates-on-startup: false;
+
+    // Tab 1: Stream (Video, Audio & AirPlay)
+    in property <string> label-resolution: "Maximum Video Resolution";
+    in property <string> label-resolution-hint: "Caps the longest side on Android (lower = less latency).";
+    in property <int> video-max-size: 1920; // 1280, 1920, 2560, 0
+
+    in property <string> label-bitrate: "Video Bitrate";
+    in property <string> label-bitrate-hint: "Higher bitrate sharpens fast motion; lower saves Wi-Fi bandwidth.";
+    in property <int> video-bitrate-mbps: 8; // 4, 8, 16, 24
+
+    in property <string> label-max-fps: "Frame Rate Limit";
+    in property <int> video-max-fps: 60; // 30, 60, 90, 120, 0
+
+    in property <string> label-codec: "Android Video Codec";
+    in property <string> label-codec-hint: "H.264 supports lossless MP4 recording; H.265 saves bandwidth.";
+    in property <int> video-codec-index: 0; // 0 = h264, 1 = h265
+
+    in property <string> label-audio-enabled: "Forward device audio";
+    in property <string> label-audio-enabled-hint: "Stream stereo PCM sound on Android 11+ devices.";
+    in property <bool> audio-enabled: true;
+
+    in property <string> label-start-muted: "Start sessions muted";
+    in property <string> label-start-muted-hint: "Keep audio connected so you can unmute anytime from the rail.";
+    in property <bool> start-muted: false;
+
+    in property <string> label-airplay-name: "AirPlay Receiver Name";
+    in property <string> label-airplay-name-hint: "Shown in iPhone Control Center › Screen Mirroring.";
+    in property <string> label-apply: "Apply";
+    in-out property <string> airplay-name: "Pantul";
+
+    // Android Device Behavior (scrcpy)
+    in property <string> label-stay-awake: "Keep phone awake while mirroring";
+    in property <string> label-stay-awake-hint: "Prevents Android from sleeping while plugged in.";
+    in property <bool> stay-awake: true;
+
+    in property <string> label-turn-screen-off: "Turn off physical phone screen on start";
+    in property <string> label-turn-screen-off-hint: "Saves battery and OLED wear while keeping the desktop mirror active.";
+    in property <bool> turn-screen-off: false;
+
+    in property <string> label-show-touches: "Show visual touch taps on screen";
+    in property <string> label-show-touches-hint: "Highlights finger/cursor touches — useful for demos and recordings.";
+    in property <bool> show-touches: false;
+
+    in property <string> label-read-only: "Read-only / presentation mode";
+    in property <string> label-read-only-hint: "Disables touch, keyboard, and button input forwarding.";
+    in property <bool> read-only: false;
+
+    in property <string> label-power-off-close: "Lock phone screen when mirror closes";
+    in property <string> label-power-off-close-hint: "Turns off the device display automatically when disconnecting.";
+    in property <bool> power-off-on-close: false;
+
+    // Tab 2: Capture & Auto-Shot
+    in property <string> label-output: "Capture & Recording Folder";
+    in property <string> label-output-hint: "Screenshots, MP4 recordings, and auto-shots are stored here.";
+    in property <string> label-choose: "Choose…";
+    in property <string> label-open-folder: "Open folder";
+    in property <string> output-dir;
+    in property <bool> output-dir-set;
+
+    in property <string> label-sensitivity: "Auto-Screenshot Sensitivity";
+    in property <string> label-sensitivity-hint: "How much screen change triggers a new capture.";
+    in property <string> label-sens-high: "High (Subtle)";
+    in property <string> label-sens-balanced: "Balanced";
+    in property <string> label-sens-low: "Low (Major)";
+    in property <int> autoshot-sensitivity-index: 1; // 0 = high, 1 = balanced, 2 = low
+
+    in property <string> label-cooldown: "Minimum Gap Between Auto-Shots";
+    in property <string> label-cooldown-hint: "Prevents rapid animations from flooding disk.";
+    in property <int> autoshot-cooldown-ms: 1200; // 500, 1200, 2500, 5000
+
+    in property <string> label-settle: "Animation Settle Wait";
+    in property <string> label-settle-hint: "Waits for drawers and transitions to finish moving.";
+    in property <string> label-settle-fast: "Fast (250 ms)";
+    in property <string> label-settle-normal: "Normal (450 ms)";
+    in property <string> label-settle-patient: "Patient (800 ms)";
+    in property <int> autoshot-settle-ms: 450; // 250, 450, 800
+
+    in property <string> label-autoshot-connect: "Start Auto-Shot automatically on connect";
+    in property <string> label-autoshot-connect-hint: "Arms screen-change capture whenever a session opens.";
+    in property <bool> auto-shot-on-connect: false;
+
+    // Tab 3: Connection & Data
+    in property <string> label-auto-reconnect: "Auto-reconnect & switch USB to Wi-Fi";
+    in property <string> label-auto-reconnect-hint: "Remembers wireless endpoints and enables wireless ADB.";
+    in property <bool> auto-reconnect-wifi: true;
+
+    in property <string> label-clip-autosync: "Sync device clipboard to desktop automatically";
+    in property <string> label-clip-autosync-hint: "Copies text from phone to computer as soon as you copy.";
+    in property <bool> clipboard-autosync: true;
+
+    in property <string> label-paste-push: "Paste immediately when pushing clipboard";
+    in property <string> label-paste-push-hint: "Injects Paste on Android after sending desktop clipboard.";
+    in property <bool> paste-on-push: false;
+
+    in property <string> label-remembered: "Remembered Wi-Fi Endpoints";
+    in property <string> remembered-summary: "No saved wireless endpoints yet.";
+    in property <bool> has-remembered-wifi: false;
+    in property <string> label-clear-remembered: "Clear Saved Wi-Fi";
+
+    in property <string> label-data-folder: "Application Data & Logs";
+    in property <string> data-dir-path: "—";
+    in property <string> label-open-data: "Open Data Dir";
+
+    // Callbacks
+    callback launcher-mode-selected(string);
+    callback lang-selected(int);
+    callback theme-selected(int);
+    callback window-scale-selected(int);
+    callback startup-tab-selected(string);
+    callback toggle-changed(string, bool);
+    callback resolution-selected(int);
+    callback bitrate-selected(int);
+    callback max-fps-selected(int);
+    callback codec-selected(int);
+    callback airplay-name-saved(string);
     callback choose-folder-requested();
+    callback open-output-folder-requested();
+    callback sensitivity-selected(int);
+    callback cooldown-selected(int);
+    callback settle-selected(int);
+    callback clear-remembered-requested();
+    callback open-data-folder-requested();
+    callback reset-defaults-requested();
     callback close-requested();
 
     VerticalLayout {
         padding: 16px;
         spacing: 12px;
 
-        Text {
-            text: root.label-title;
-            font-size: 16px;
-            font-weight: 700;
-            color: #f2f2f8;
-            height: 24px;
-            vertical-alignment: center;
-        }
-
-        Rectangle {
-            height: 1px;
-            background: #262634;
-        }
-
-        Text {
-            text: root.label-output;
-            font-size: 12px;
-            font-weight: 700;
-            color: #c8c8d6;
-            height: 18px;
-            vertical-alignment: center;
-        }
-
-        Text {
-            text: root.label-output-hint;
-            font-size: 11px;
-            color: #8a8a9a;
-            height: 16px;
-            vertical-alignment: center;
-        }
-
-        Rectangle {
-            height: 34px;
-            border-radius: 8px;
-            background: #191924;
-            border-width: 1px;
-            border-color: #262634;
-
-            HorizontalLayout {
-                padding-left: 10px;
-                padding-right: 4px;
-                spacing: 8px;
-
-                Text {
-                    text: root.output-dir-set ? root.output-dir : "—";
-                    color: root.output-dir-set ? #f2f2f8 : #6a6a7a;
-                    font-size: 11px;
-                    overflow: elide;
-                    vertical-alignment: center;
-                }
-
-                Rectangle { width: 8px; }
-
-                Rectangle {
-                    width: 84px;
-                    height: 26px;
-                    border-radius: 7px;
-                    background: choose.pressed ? #0d8f81 : (choose.has-hover ? #16c2ae : #14b8a6);
-
-                    choose := TouchArea {
-                        clicked => { root.choose-folder-requested(); }
-                        mouse-cursor: pointer;
-                    }
-
-                    Text {
-                        text: root.label-choose;
-                        color: #06251f;
-                        font-size: 11px;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
-            }
-        }
-
-        Text {
-            text: root.status-text;
-            font-size: 10px;
-            color: #8a8a9a;
-            height: 14px;
-            vertical-alignment: center;
-            wrap: word-wrap;
-        }
-
-        Rectangle { }
-
-        Rectangle {
+        // Header
+        HorizontalLayout {
             height: 32px;
-            border-radius: 8px;
-            background: done.pressed ? #1a3f3a : (done.has-hover ? #1f4b45 : #1c3532);
-            width: 92px;
-
-            done := TouchArea {
-                clicked => { root.close-requested(); }
-                mouse-cursor: pointer;
-            }
+            spacing: 10px;
 
             Text {
-                text: root.label-close;
-                color: #9ef0e2;
-                font-size: 12px;
+                text: root.label-title;
+                font-size: 17px;
                 font-weight: 700;
-                horizontal-alignment: center;
+                color: Theme.text;
                 vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+
+            ConnectButton {
+                height: 30px;
+                y: 1px;
+                secondary: true;
+                label: root.label-reset;
+                clicked => { root.reset-defaults-requested(); }
+            }
+        }
+
+        // 4-Tab Bar
+        HorizontalLayout {
+            height: 32px;
+            spacing: 6px;
+
+            TabButton { horizontal-stretch: 1; label: root.label-tab-general; active: root.active-tab == 0; clicked => { root.active-tab = 0; } }
+            TabButton { horizontal-stretch: 1; label: root.label-tab-stream; active: root.active-tab == 1; clicked => { root.active-tab = 1; } }
+            TabButton { horizontal-stretch: 1; label: root.label-tab-capture; active: root.active-tab == 2; clicked => { root.active-tab = 2; } }
+            TabButton { horizontal-stretch: 1; label: root.label-tab-connection; active: root.active-tab == 3; clicked => { root.active-tab = 3; } }
+        }
+
+        // Scrollable Tab Body
+        Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+
+            Flickable {
+                width: 100%;
+                height: 100%;
+                content-height: pane.preferred-height;
+
+                pane := VerticalLayout {
+                    spacing: 9px;
+                    padding-right: 4px;
+                    padding-bottom: 8px;
+
+                    // ---------------- TAB 0: GENERAL ----------------
+                    if (root.active-tab == 0) : VerticalLayout {
+                        spacing: 9px;
+
+                        SettingCard {
+                            title: root.label-launcher-mode;
+                            hint: root.label-launcher-mode-hint;
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                ChoicePill { label: root.label-mode-simple-desc; selected: root.current-launcher-mode != "advanced"; clicked => { root.launcher-mode-selected("simple"); } }
+                                ChoicePill { label: root.label-mode-advanced-desc; selected: root.current-launcher-mode == "advanced"; clicked => { root.launcher-mode-selected("advanced"); } }
+                            }
+                        }
+
+                        SettingCard {
+                            title: root.label-lang;
+                            hint: root.label-lang-hint;
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                ChoicePill { label: "English"; selected: root.current-lang == 0; clicked => { root.lang-selected(0); } }
+                                ChoicePill { label: "Bahasa Indonesia"; selected: root.current-lang == 1; clicked => { root.lang-selected(1); } }
+                            }
+                        }
+
+                        SettingCard {
+                            title: root.label-theme;
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                ChoicePill { label: root.label-theme-dark; selected: root.current-theme == 0; clicked => { root.theme-selected(0); } }
+                                ChoicePill { label: root.label-theme-midnight; selected: root.current-theme == 1; clicked => { root.theme-selected(1); } }
+                                ChoicePill { label: root.label-theme-light; selected: root.current-theme == 2; clicked => { root.theme-selected(2); } }
+                            }
+                        }
+
+                        SettingCard {
+                            title: root.label-window-scale;
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                ChoicePill { label: root.label-scale-compact; selected: root.current-window-scale == 560; clicked => { root.window-scale-selected(560); } }
+                                ChoicePill { label: root.label-scale-balanced; selected: root.current-window-scale == 720; clicked => { root.window-scale-selected(720); } }
+                                ChoicePill { label: root.label-scale-large; selected: root.current-window-scale == 900; clicked => { root.window-scale-selected(900); } }
+                                ChoicePill { label: root.label-scale-native; selected: root.current-window-scale == 0; clicked => { root.window-scale-selected(0); } }
+                            }
+                        }
+
+                        ToggleRow {
+                            title: root.label-always-on-top;
+                            hint: root.label-always-on-top-hint;
+                            checked: root.mirror-always-on-top;
+                            toggled(v) => { root.toggle-changed("mirror-always-on-top", v); }
+                        }
+
+                        ToggleRow {
+                            title: root.label-hide-launcher;
+                            hint: root.label-hide-launcher-hint;
+                            checked: root.hide-launcher-on-connect;
+                            toggled(v) => { root.toggle-changed("hide-launcher-on-connect", v); }
+                        }
+
+                        ToggleRow {
+                            title: root.label-show-rail-info;
+                            hint: root.label-show-rail-info-hint;
+                            checked: root.show-rail-info;
+                            toggled(v) => { root.toggle-changed("show-rail-info", v); }
+                        }
+
+                        ToggleRow {
+                            title: root.label-compact-rail;
+                            hint: root.label-compact-rail-hint;
+                            checked: root.compact-rail;
+                            toggled(v) => { root.toggle-changed("compact-rail", v); }
+                        }
+
+                        SettingCard {
+                            title: root.label-startup-tab;
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                ChoicePill { label: root.label-startup-last; selected: root.current-startup-tab == "last"; clicked => { root.startup-tab-selected("last"); } }
+                                ChoicePill { label: root.label-startup-android; selected: root.current-startup-tab == "android"; clicked => { root.startup-tab-selected("android"); } }
+                                ChoicePill { label: root.label-startup-ios; selected: root.current-startup-tab == "ios"; clicked => { root.startup-tab-selected("ios"); } }
+                            }
+                        }
+
+                        ToggleRow {
+                            title: root.label-check-updates-startup;
+                            hint: root.label-check-updates-startup-hint;
+                            checked: root.check-updates-on-startup;
+                            toggled(v) => { root.toggle-changed("check-updates-on-startup", v); }
+                        }
+                    }
+
+                    // ---------------- TAB 1: STREAM ----------------
+                    if (root.active-tab == 1) : VerticalLayout {
+                        spacing: 9px;
+
+                        SettingCard {
+                            title: root.label-resolution;
+                            hint: root.label-resolution-hint;
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                ChoicePill { label: "720p"; selected: root.video-max-size == 1280; clicked => { root.resolution-selected(1280); } }
+                                ChoicePill { label: "1080p"; selected: root.video-max-size == 1920; clicked => { root.resolution-selected(1920); } }
+                                ChoicePill { label: "1440p"; selected: root.video-max-size == 2560; clicked => { root.resolution-selected(2560); } }
+                                ChoicePill { label: "Native"; selected: root.video-max-size == 0; clicked => { root.resolution-selected(0); } }
+                            }
+                        }
+
+                        SettingCard {
+                            title: root.label-bitrate;
+                            hint: root.label-bitrate-hint;
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                ChoicePill { label: "4 Mbps"; selected: root.video-bitrate-mbps == 4; clicked => { root.bitrate-selected(4); } }
+                                ChoicePill { label: "8 Mbps"; selected: root.video-bitrate-mbps == 8; clicked => { root.bitrate-selected(8); } }
+                                ChoicePill { label: "16 Mbps"; selected: root.video-bitrate-mbps == 16; clicked => { root.bitrate-selected(16); } }
+                                ChoicePill { label: "24 Mbps"; selected: root.video-bitrate-mbps == 24; clicked => { root.bitrate-selected(24); } }
+                            }
+                        }
+
+                        SettingCard {
+                            title: root.label-max-fps;
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                ChoicePill { label: "30 fps"; selected: root.video-max-fps == 30; clicked => { root.max-fps-selected(30); } }
+                                ChoicePill { label: "60 fps"; selected: root.video-max-fps == 60; clicked => { root.max-fps-selected(60); } }
+                                ChoicePill { label: "90 fps"; selected: root.video-max-fps == 90; clicked => { root.max-fps-selected(90); } }
+                                ChoicePill { label: "120 fps"; selected: root.video-max-fps == 120; clicked => { root.max-fps-selected(120); } }
+                                ChoicePill { label: "Max"; selected: root.video-max-fps == 0; clicked => { root.max-fps-selected(0); } }
+                            }
+                        }
+
+                        SettingCard {
+                            title: root.label-codec;
+                            hint: root.label-codec-hint;
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                ChoicePill { label: "H.264 (AVC + MP4 Rec)"; selected: root.video-codec-index == 0; clicked => { root.codec-selected(0); } }
+                                ChoicePill { label: "H.265 (HEVC)"; selected: root.video-codec-index == 1; clicked => { root.codec-selected(1); } }
+                            }
+                        }
+
+                        ToggleRow {
+                            title: root.label-audio-enabled;
+                            hint: root.label-audio-enabled-hint;
+                            checked: root.audio-enabled;
+                            toggled(v) => { root.toggle-changed("audio-enabled", v); }
+                        }
+
+                        ToggleRow {
+                            title: root.label-start-muted;
+                            hint: root.label-start-muted-hint;
+                            checked: root.start-muted;
+                            toggled(v) => { root.toggle-changed("start-muted", v); }
+                        }
+
+                        ToggleRow {
+                            title: root.label-stay-awake;
+                            hint: root.label-stay-awake-hint;
+                            checked: root.stay-awake;
+                            toggled(v) => { root.toggle-changed("stay-awake", v); }
+                        }
+
+                        ToggleRow {
+                            title: root.label-turn-screen-off;
+                            hint: root.label-turn-screen-off-hint;
+                            checked: root.turn-screen-off;
+                            toggled(v) => { root.toggle-changed("turn-screen-off", v); }
+                        }
+
+                        ToggleRow {
+                            title: root.label-show-touches;
+                            hint: root.label-show-touches-hint;
+                            checked: root.show-touches;
+                            toggled(v) => { root.toggle-changed("show-touches", v); }
+                        }
+
+                        ToggleRow {
+                            title: root.label-read-only;
+                            hint: root.label-read-only-hint;
+                            checked: root.read-only;
+                            toggled(v) => { root.toggle-changed("read-only", v); }
+                        }
+
+                        ToggleRow {
+                            title: root.label-power-off-close;
+                            hint: root.label-power-off-close-hint;
+                            checked: root.power-off-on-close;
+                            toggled(v) => { root.toggle-changed("power-off-on-close", v); }
+                        }
+
+                        SettingCard {
+                            title: root.label-airplay-name;
+                            hint: root.label-airplay-name-hint;
+
+                            HorizontalLayout {
+                                height: 30px;
+                                spacing: 8px;
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    border-radius: 7px;
+                                    background: Theme.surface-alt;
+                                    border-width: 1px;
+                                    border-color: ap-in.has-focus ? Theme.accent : Theme.border;
+
+                                    HorizontalLayout {
+                                        padding-left: 9px;
+                                        padding-right: 9px;
+                                        ap-in := TextInput {
+                                            text <=> root.airplay-name;
+                                            font-size: 12px;
+                                            color: Theme.text;
+                                            single-line: true;
+                                            vertical-alignment: center;
+                                            accepted => { root.airplay-name-saved(root.airplay-name); }
+                                        }
+                                    }
+                                }
+
+                                ConnectButton {
+                                    height: 30px;
+                                    label: root.label-apply;
+                                    clicked => { root.airplay-name-saved(root.airplay-name); }
+                                }
+                            }
+                        }
+                    }
+
+                    // ---------------- TAB 2: CAPTURE ----------------
+                    if (root.active-tab == 2) : VerticalLayout {
+                        spacing: 9px;
+
+                        SettingCard {
+                            title: root.label-output;
+                            hint: root.label-output-hint;
+
+                            HorizontalLayout {
+                                height: 32px;
+                                spacing: 6px;
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    border-radius: 7px;
+                                    background: Theme.surface-alt;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
+
+                                    HorizontalLayout {
+                                        padding-left: 9px;
+                                        padding-right: 9px;
+                                        Text {
+                                            text: root.output-dir-set ? root.output-dir : "—";
+                                            color: root.output-dir-set ? Theme.text : Theme.text-muted;
+                                            font-size: 11px;
+                                            overflow: elide;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+
+                                if (root.output-dir-set) : ConnectButton {
+                                    height: 32px;
+                                    secondary: true;
+                                    label: root.label-open-folder;
+                                    clicked => { root.open-output-folder-requested(); }
+                                }
+
+                                ConnectButton {
+                                    height: 32px;
+                                    label: root.label-choose;
+                                    clicked => { root.choose-folder-requested(); }
+                                }
+                            }
+                        }
+
+                        SettingCard {
+                            title: root.label-sensitivity;
+                            hint: root.label-sensitivity-hint;
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                ChoicePill { label: root.label-sens-high; selected: root.autoshot-sensitivity-index == 0; clicked => { root.sensitivity-selected(0); } }
+                                ChoicePill { label: root.label-sens-balanced; selected: root.autoshot-sensitivity-index == 1; clicked => { root.sensitivity-selected(1); } }
+                                ChoicePill { label: root.label-sens-low; selected: root.autoshot-sensitivity-index == 2; clicked => { root.sensitivity-selected(2); } }
+                            }
+                        }
+
+                        SettingCard {
+                            title: root.label-cooldown;
+                            hint: root.label-cooldown-hint;
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                ChoicePill { label: "0.5 s"; selected: root.autoshot-cooldown-ms == 500; clicked => { root.cooldown-selected(500); } }
+                                ChoicePill { label: "1.2 s"; selected: root.autoshot-cooldown-ms == 1200; clicked => { root.cooldown-selected(1200); } }
+                                ChoicePill { label: "2.5 s"; selected: root.autoshot-cooldown-ms == 2500; clicked => { root.cooldown-selected(2500); } }
+                                ChoicePill { label: "5.0 s"; selected: root.autoshot-cooldown-ms == 5000; clicked => { root.cooldown-selected(5000); } }
+                            }
+                        }
+
+                        SettingCard {
+                            title: root.label-settle;
+                            hint: root.label-settle-hint;
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                ChoicePill { label: root.label-settle-fast; selected: root.autoshot-settle-ms == 250; clicked => { root.settle-selected(250); } }
+                                ChoicePill { label: root.label-settle-normal; selected: root.autoshot-settle-ms == 450; clicked => { root.settle-selected(450); } }
+                                ChoicePill { label: root.label-settle-patient; selected: root.autoshot-settle-ms == 800; clicked => { root.settle-selected(800); } }
+                            }
+                        }
+
+                        ToggleRow {
+                            title: root.label-autoshot-connect;
+                            hint: root.label-autoshot-connect-hint;
+                            checked: root.auto-shot-on-connect;
+                            toggled(v) => { root.toggle-changed("auto-shot-on-connect", v); }
+                        }
+                    }
+
+                    // ---------------- TAB 3: CONNECTION ----------------
+                    if (root.active-tab == 3) : VerticalLayout {
+                        spacing: 9px;
+
+                        ToggleRow {
+                            title: root.label-auto-reconnect;
+                            hint: root.label-auto-reconnect-hint;
+                            checked: root.auto-reconnect-wifi;
+                            toggled(v) => { root.toggle-changed("auto-reconnect-wifi", v); }
+                        }
+
+                        ToggleRow {
+                            title: root.label-clip-autosync;
+                            hint: root.label-clip-autosync-hint;
+                            checked: root.clipboard-autosync;
+                            toggled(v) => { root.toggle-changed("clipboard-autosync", v); }
+                        }
+
+                        ToggleRow {
+                            title: root.label-paste-push;
+                            hint: root.label-paste-push-hint;
+                            checked: root.paste-on-push;
+                            toggled(v) => { root.toggle-changed("paste-on-push", v); }
+                        }
+
+                        SettingCard {
+                            title: root.label-remembered;
+                            hint: root.remembered-summary;
+
+                            HorizontalLayout {
+                                alignment: end;
+                                ConnectButton {
+                                    height: 30px;
+                                    secondary: true;
+                                    enabled: root.has-remembered-wifi;
+                                    label: root.label-clear-remembered;
+                                    clicked => { root.clear-remembered-requested(); }
+                                }
+                            }
+                        }
+
+                        SettingCard {
+                            title: root.label-data-folder;
+                            hint: root.data-dir-path;
+
+                            HorizontalLayout {
+                                alignment: end;
+                                ConnectButton {
+                                    height: 30px;
+                                    secondary: true;
+                                    label: root.label-open-data;
+                                    clicked => { root.open-data-folder-requested(); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Footer
+        HorizontalLayout {
+            height: 34px;
+            spacing: 10px;
+
+            Text {
+                text: root.status-text;
+                font-size: 11px;
+                color: Theme.text-muted;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+
+            ConnectButton {
+                height: 34px;
+                label: root.label-close;
+                clicked => { root.close-requested(); }
             }
         }
     }

@@ -121,6 +121,8 @@ mod tests {
             state: DeviceState::Device,
             connection,
             model: Some("POCO".into()),
+            product: None,
+            device_code: None,
             transport_id: None,
         }
     }

@@ -16,6 +16,7 @@ pub const TYPE_EXPAND_NOTIFICATION_PANEL: u8 = 5;
 pub const TYPE_COLLAPSE_PANELS: u8 = 7;
 pub const TYPE_GET_CLIPBOARD: u8 = 8;
 pub const TYPE_SET_CLIPBOARD: u8 = 9;
+pub const TYPE_SET_DISPLAY_POWER: u8 = 10;
 pub const TYPE_ROTATE_DEVICE: u8 = 11;
 
 /// Device messages (`DeviceMessage.TYPE_*`).
@@ -166,6 +167,10 @@ pub enum Control {
         paste: bool,
         text: String,
     },
+    /// Turns the physical phone screen on or off while keeping the mirror stream running.
+    SetDisplayPower {
+        on: bool,
+    },
     RotateDevice,
 }
 
@@ -271,6 +276,10 @@ impl Control {
                 w.extend_from_slice(&sequence.to_be_bytes());
                 w.push(u8::from(*paste));
                 put_string(&mut w, cut(text, CLIPBOARD_MAX_BYTES));
+            }
+            Control::SetDisplayPower { on } => {
+                w.push(TYPE_SET_DISPLAY_POWER);
+                w.push(u8::from(*on));
             }
             Control::RotateDevice => w.push(TYPE_ROTATE_DEVICE),
         }
@@ -388,6 +397,8 @@ mod tests {
         assert_eq!(Control::ExpandNotifications.encode(), [5]);
         assert_eq!(Control::CollapsePanels.encode(), [7]);
         assert_eq!(Control::RotateDevice.encode(), [11]);
+        assert_eq!(Control::SetDisplayPower { on: false }.encode(), [10, 0]);
+        assert_eq!(Control::SetDisplayPower { on: true }.encode(), [10, 1]);
         let tap = Control::key_tap(keycode::HOME, 0);
         assert_eq!(tap[0].encode()[1], ACTION_DOWN);
         assert_eq!(tap[1].encode()[1], ACTION_UP);

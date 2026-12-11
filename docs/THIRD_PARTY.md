@@ -28,6 +28,13 @@ Everything **Pantul** runs on is local. External runtime binaries used for Andro
 
 ---
 
+## Bundled UI Typography (`assets/fonts/`)
+
+- **[Inter](https://github.com/rsms/inter)** (`Regular`, `Medium`, `SemiBold`, `Bold` — **SIL Open Font License 1.1**) — Copyright (c) The Inter Project Authors (Rasmus Andersson). Embedded into the Slint desktop UI for consistent cross-platform kerning and optical legibility at small UI sizes.
+- **[Fira Code](https://github.com/tonsky/FiraCode)** (`Regular`, `Medium` — **SIL Open Font License 1.1**) — Copyright (c) The Fira Code Project Authors (Nikita Prokopov). Embedded for device serials, UDIDs, version badges, and `IP:Port` network endpoints.
+
+---
+
 ## Core Protocol Libraries
 
 - **[`idevice`](https://github.com/jkcoxson/idevice)** (`=0.1.68`, **MIT**) — Pure-Rust Apple `usbmuxd`, lockdown, CoreDevice L3 tunnel (`CDTunnel`), RSD service discovery, Cryptex1 Developer Disk Image mounting, pasteboard, screenshot, and display/HID service clients.

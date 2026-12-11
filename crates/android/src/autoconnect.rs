@@ -6,8 +6,8 @@
 use std::path::Path;
 
 use crate::client::{AdbClient, Serial};
-use crate::connect::{plan, should_arm_wireless, Help, Next};
-use crate::devices::AdbDevice;
+use crate::connect::{plan, usb_wireless_candidates, Help, Next};
+use crate::devices::{AdbDevice, Connection};
 use crate::remember::{self, Endpoint, Remembered};
 use crate::wireless::Reply;
 
@@ -49,23 +49,60 @@ pub fn snapshot(client: &AdbClient) -> Snapshot {
 /// broken network cannot hang the launcher.
 ///
 /// `dir` is where remembered addresses are kept; `armed` records serials whose
-/// `tcpip` switch already ran, so it is not repeated every refresh.
+/// `tcpip` switch already ran during the current USB attachment, so it is not
+/// repeated every refresh.
 pub fn auto_connect(
     client: &AdbClient,
     dir: &Path,
     armed: &mut Vec<String>,
     attempts: u8,
 ) -> Outcome {
+    auto_connect_with_busy(client, dir, armed, &[], attempts).0
+}
+
+/// Like [`auto_connect`], plus `busy_serials` (devices currently streaming an
+/// active USB mirror whose `adbd` must not be restarted mid-stream) and returns
+/// `(Outcome, newly_armed_endpoint)` when a USB device was newly bridged to Wi-Fi.
+pub fn auto_connect_with_busy(
+    client: &AdbClient,
+    dir: &Path,
+    armed: &mut Vec<String>,
+    busy_serials: &[String],
+    attempts: u8,
+) -> (Outcome, Option<String>) {
     let mut remembered = remember::load(dir);
+    let mut newly_armed: Option<String> = None;
 
     for _ in 0..attempts.max(1) {
         let snap = snapshot(client);
+
+        // Forget armed flags for USB cables that have since been unplugged so
+        // re-plugging later (e.g. on a different Wi-Fi LAN) re-arms cleanly.
+        armed.retain(|s| {
+            snap.devices
+                .iter()
+                .any(|d| d.serial == *s && matches!(d.connection, Connection::Usb))
+        });
+
+        // Proactively arm authorized USB phones onto Wi-Fi while idle on the
+        // launcher so the user can unplug the cable at any time.
+        for usb in usb_wireless_candidates(&snap.devices, armed, busy_serials) {
+            if let Some(addr) =
+                arm_usb_device_wireless(client, dir, &mut remembered, &snap, &usb, armed)
+            {
+                newly_armed = Some(addr);
+            }
+        }
+
         match plan(&snap.devices, &remembered, &snap.mdns) {
             Next::Ready(serial) => {
                 remember_any(dir, &mut remembered, &snap.devices);
-                return Outcome::Connected(serial);
+                let chosen = newly_armed.clone().unwrap_or(serial);
+                return (Outcome::Connected(chosen), newly_armed);
             }
-            Next::Authorize(serial) => return Outcome::NeedsAuthorization(serial),
+            Next::Authorize(serial) => {
+                return (Outcome::NeedsAuthorization(serial), newly_armed);
+            }
             Next::Reconnect(endpoint) => {
                 // A failed reconnect forgets the address, so the next refresh
                 // does not waste time on it again.
@@ -88,28 +125,21 @@ pub fn auto_connect(
                 continue;
             }
             Next::PairWithCode(service) => {
-                return Outcome::NeedsPairingCode {
-                    host: service.host,
-                    port: service.port,
-                }
+                return (
+                    Outcome::NeedsPairingCode {
+                        host: service.host,
+                        port: service.port,
+                    },
+                    newly_armed,
+                );
             }
             Next::NeedHelp(help) => {
-                // Before giving up, make a plugged-in phone wireless: that is
-                // the fix for the most common "I have to replug the cable".
-                if let Some(serial) = should_arm_wireless(&snap.devices) {
-                    if !armed.contains(&serial) {
-                        armed.push(serial.clone());
-                        if arm_wireless(client, &serial) {
-                            continue;
-                        }
-                    }
-                }
-                return Outcome::NeedsHelp(help);
+                return (Outcome::NeedsHelp(help), newly_armed);
             }
         }
     }
 
-    Outcome::NeedsHelp(Help::BadState)
+    (Outcome::NeedsHelp(Help::BadState), newly_armed)
 }
 
 /// How long a single reconnect attempt may take.
@@ -126,22 +156,58 @@ fn connect_endpoint(client: &AdbClient, endpoint: &Endpoint) -> bool {
     )
 }
 
-/// Switches a USB device to TCP mode and connects to its Wi-Fi address.
-fn arm_wireless(client: &AdbClient, serial: &str) -> bool {
-    let s = Serial(serial);
-    // The port must be one the phone keeps after `adb tcpip`.
-    if client.tcpip(&s, crate::wireless::TCPIP_PORT).is_err() {
-        return false;
-    }
-    // adbd restarts; give it a moment before asking for its address.
-    std::thread::sleep(std::time::Duration::from_millis(1500));
+/// Bridges a plugged-in USB Android phone onto Wi-Fi when it has a valid LAN IP.
+///
+/// Checks `wifi_address` *before* touching `tcpip:5555` so phones with Wi-Fi
+/// turned off never suffer a useless `adbd` restart, and avoids restarting
+/// `adbd` if the phone's LAN IP is already connected in `snap.devices`.
+fn arm_usb_device_wireless(
+    client: &AdbClient,
+    dir: &Path,
+    remembered: &mut Remembered,
+    snap: &Snapshot,
+    usb: &AdbDevice,
+    armed: &mut Vec<String>,
+) -> Option<String> {
+    let s = Serial(&usb.serial);
     let Ok(Some(ip)) = client.wifi_address(&s) else {
-        return false;
+        // Not on Wi-Fi right now (or shell unavailable): leave `armed` untouched
+        // so turning Wi-Fi on while still plugged in triggers auto-pair automatically.
+        return None;
     };
-    matches!(
-        client.connect_device(&ip, crate::wireless::TCPIP_PORT),
-        Ok(Reply::Ok(_))
-    )
+
+    // Already connected over WifiTcp on this exact LAN IP? Record & mark armed
+    // without touching `adbd`.
+    if let Some(existing) = snap.devices.iter().find(|d| {
+        d.state.is_authorized()
+            && matches!(&d.connection, Connection::WifiTcp { host, .. } if host == &ip)
+    }) {
+        if let Some(ep) = remember::endpoint_of(existing) {
+            remembered.upsert(ep);
+            remember::save(dir, remembered);
+        }
+        armed.push(usb.serial.clone());
+        return None;
+    }
+
+    // Mark armed before switching so even if the LAN blocks client-to-client TCP
+    // (guest Wi-Fi AP isolation), we do not restart `adbd` every 2 seconds.
+    armed.push(usb.serial.clone());
+
+    match client.switch_usb_to_wifi(&s) {
+        Ok((host, port)) => {
+            let label = usb.model.clone().or_else(|| Some(usb.serial.clone()));
+            let ep = Endpoint::new(host.clone(), port, label);
+            let addr = ep.address();
+            remembered.upsert(ep);
+            remember::save(dir, remembered);
+            Some(addr)
+        }
+        Err(e) => {
+            log::debug!("android: auto-arm wireless for {} skipped: {e}", usb.serial);
+            None
+        }
+    }
 }
 
 /// Persists every wireless address in `devices`, so a later refresh can retry
@@ -326,6 +392,54 @@ mod tests {
         let err = pair_with_code(&fake.client(), &dir, "192.168.1.20", 37099, "123").unwrap_err();
         assert!(err.contains("six digits"));
         assert!(fake.requests().is_empty(), "no request was made");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn usb_phone_with_wifi_ip_auto_arms_and_persists_endpoint() {
+        let dir = temp_dir("usb-auto-arm");
+        let fake = FakeAdb::start(HashMap::from([
+            (
+                "host:devices-l".to_string(),
+                frame("R5CX1234          device usb:1-4 model:POCO transport_id:3\n"),
+            ),
+            ("host:mdns:services".to_string(), frame("")),
+            (
+                "host:transport:R5CX1234".to_string(),
+                crate::client::fake::Reply::Okay,
+            ),
+            (
+                "shell:ip -f inet addr show wlan0 2>/dev/null; ip -f inet addr show wlan1 2>/dev/null@R5CX1234".to_string(),
+                crate::client::fake::Reply::Stream(
+                    b"    inet 192.168.1.44/24 brd 192.168.1.255 scope global wlan0\n".to_vec(),
+                ),
+            ),
+            (
+                "host:connect:192.168.1.44:5555".to_string(),
+                frame("connected to 192.168.1.44:5555"),
+            ),
+        ]));
+        let mut armed = Vec::new();
+        let (outcome, newly_armed) =
+            auto_connect_with_busy(&fake.client(), &dir, &mut armed, &[], 2);
+        assert_eq!(newly_armed.as_deref(), Some("192.168.1.44:5555"));
+        assert_eq!(outcome, Outcome::Connected("192.168.1.44:5555".into()));
+        assert_eq!(armed, vec!["R5CX1234".to_string()]);
+        let saved = remember::load(&dir);
+        assert_eq!(saved.endpoints.len(), 1);
+        assert_eq!(saved.endpoints[0].address(), "192.168.1.44:5555");
+
+        // Busy USB serials (actively mirroring) are never restarted.
+        let mut armed_busy = Vec::new();
+        let (_, armed_when_busy) = auto_connect_with_busy(
+            &fake.client(),
+            &dir,
+            &mut armed_busy,
+            &["R5CX1234".to_string()],
+            1,
+        );
+        assert_eq!(armed_when_busy, None);
+        assert!(armed_busy.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

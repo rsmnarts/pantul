@@ -1,18 +1,21 @@
 //! The Android wiring: device listing, one mirror window per session, and
 //! per-window control actions.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Timer, TimerMode, Weak};
 
+use pantul_android::devices::DeviceSpecs;
 use pantul_android::{AdbClient, AdbDevice, AndroidSession, DeviceState};
+use pantul_core::settings::Settings;
 use pantul_video::{KeyEvent, NativeWindow, PointerEvent};
 
-use crate::{AppWindow, ControlPanel, MirrorWindow};
+use crate::{AppWindow, ControlPanel, DeviceEntry, MirrorWindow, Theme};
 use pantul_core::i18n::{t, Key, Lang};
 
 /// The language the UI was started with (settings are read once at startup).
@@ -103,6 +106,14 @@ impl ActiveMirror {
         self.ios().map(|s| s.lock().unwrap().udid.clone())
     }
 
+    /// Unique device identifier (Android ADB serial or iOS UDID) backing this session.
+    fn device_serial(&self) -> Option<String> {
+        match &self.source {
+            MirrorSource::Android(session) => session.lock().ok().map(|s| s.serial().to_string()),
+            MirrorSource::Ios { session, .. } => session.lock().ok().map(|s| s.udid.clone()),
+        }
+    }
+
     /// The device name used for capture folders.
     fn label(&self) -> String {
         match &self.source {
@@ -158,11 +169,15 @@ static MIRRORS: Mutex<Vec<ActiveMirror>> = Mutex::new(Vec::new());
 /// the last one closes.
 static LAUNCHER: Mutex<Option<Weak<AppWindow>>> = Mutex::new(None);
 
-/// The devices seen by the last list refresh (IndexOfConnect indexes here).
+/// The devices seen by the last list refresh (currently displayed / filtered).
 static DEVICES: Mutex<Vec<AdbDevice>> = Mutex::new(Vec::new());
+/// Unfiltered Android devices from the last refresh, for instant search filtering.
+static ALL_DEVICES: Mutex<Vec<AdbDevice>> = Mutex::new(Vec::new());
 
-/// The iOS devices from the last refresh.
+/// The iOS devices from the last refresh (currently displayed / filtered).
 static IOS_DEVICES: Mutex<Vec<pantul_ios::IosDevice>> = Mutex::new(Vec::new());
+/// Unfiltered iOS devices from the last refresh.
+static ALL_IOS_DEVICES: Mutex<Vec<pantul_ios::IosDevice>> = Mutex::new(Vec::new());
 
 /// The UDID of the running iPhone session, if any.
 ///
@@ -179,6 +194,787 @@ static AIRPLAY_STOP: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 
 /// The AirPlay mirror window, so its rail can reach it.
 static AIRPLAY_WINDOW: Mutex<Option<Weak<MirrorWindow>>> = Mutex::new(None);
+/// The AirPlay control rail, so live theme/compact/label updates reach it too.
+static AIRPLAY_PANEL: Mutex<Option<Weak<ControlPanel>>> = Mutex::new(None);
+
+/// Cached Android device hardware/OS properties queried asynchronously by serial.
+static DEVICE_SPECS: Mutex<Option<HashMap<String, DeviceSpecs>>> = Mutex::new(None);
+/// Serials currently being queried on a background thread.
+static SPECS_IN_FLIGHT: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+/// Cached iOS Lockdown metadata (`describe`) queried asynchronously by UDID so
+/// periodic launcher refreshes never block the UI thread on lockdown sockets.
+static IOS_SPECS: Mutex<Option<HashMap<String, pantul_ios::IosDevice>>> = Mutex::new(None);
+/// iOS UDIDs currently being queried or Wi-Fi-armed on a background thread.
+static IOS_IN_FLIGHT: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+/// iOS UDIDs whose USB → Wi-Fi (`EnableWifiConnections`) auto-arm already ran
+/// during the current physical USB attachment.
+static IOS_WIFI_ARMED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+/// Persistent hint banners for newly auto-paired Wi-Fi transports (Android / iOS)
+/// so the 2-second refresh loop preserves the confirmation message.
+static LAST_ANDROID_WIFI_NOTICE: Mutex<Option<String>> = Mutex::new(None);
+static LAST_IOS_WIFI_NOTICE: Mutex<Option<String>> = Mutex::new(None);
+
+/// Last observed device counts for platform tab badges.
+static LAST_ANDROID_COUNT: AtomicUsize = AtomicUsize::new(0);
+static LAST_IOS_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// Cached environment diagnostics so periodic inspector updates never touch disk/sockets.
+static CACHED_DDI_TAG: Mutex<Option<String>> = Mutex::new(None);
+static CACHED_HOST_IP: Mutex<Option<String>> = Mutex::new(None);
+
+/// Last installed menu bar signature `(lang, has_folder, show_airplay)` to avoid
+/// needless native menu bar rebuilds on periodic refreshes.
+static MENUBAR_STATE: Mutex<Option<(Lang, bool, bool)>> = Mutex::new(None);
+
+/// Applies language, theme, summary chips, menu bar, and open mirror settings
+/// live without requiring an app restart.
+pub fn apply_live_settings(ui: &AppWindow, settings: &Settings) {
+    let lang = Lang::from_tag(&settings.lang);
+    set_language(lang);
+    let theme_idx = settings.theme_index();
+
+    let adv = settings.is_advanced_mode();
+    ui.global::<Theme>().set_mode(theme_idx);
+    ui.set_advanced_mode(adv);
+    if !adv {
+        ui.set_show_quick_options(false);
+        ui.set_show_diagnostics(false);
+        ui.set_show_nickname_editor(false);
+    }
+    ui.set_label_mode_simple(tr(Key::ModeSimple).into());
+    ui.set_label_mode_advanced(tr(Key::ModeAdvanced).into());
+    ui.set_label_tagline(tr(Key::SubtitleTagline).into());
+    ui.set_label_android(tr(Key::Android).into());
+    ui.set_label_ios(tr(Key::Ios).into());
+    ui.set_label_connect(tr(Key::Connect).into());
+    ui.set_label_preferences(tr(Key::Preferences).into());
+    ui.set_label_open_folder(tr(Key::OpenFolder).into());
+    ui.set_label_refresh(tr(Key::Refresh).into());
+    ui.set_label_airplay(tr(Key::Airplay).into());
+    ui.set_label_wifi_toggle(tr(Key::WifiDirectToggle).into());
+    ui.set_label_wifi_placeholder(tr(Key::WifiDirectPlaceholder).into());
+    ui.set_label_wifi_connect(tr(Key::WifiDirectConnect).into());
+    ui.set_label_pair(tr(Key::StartMirroring).into());
+
+    ui.set_label_quick_options(tr(Key::QuickOptionsToggle).into());
+    ui.set_label_preset_eco(tr(Key::QuickPresetEco).into());
+    ui.set_label_preset_balanced(tr(Key::QuickPresetBalanced).into());
+    ui.set_label_preset_sharp(tr(Key::QuickPresetSharp).into());
+    ui.set_label_preset_native(tr(Key::QuickPresetNative).into());
+    ui.set_label_preset_custom(tr(Key::QuickPresetCustom).into());
+    ui.set_label_quick_audio(tr(Key::QuickAudio).into());
+    ui.set_label_quick_screen_off(tr(Key::QuickScreenOff).into());
+    ui.set_label_quick_stay_awake(tr(Key::QuickStayAwake).into());
+    ui.set_label_quick_touches(tr(Key::QuickShowTouches).into());
+    ui.set_label_quick_read_only(tr(Key::QuickReadOnly).into());
+    ui.set_label_wifi_mode_connect(tr(Key::WifiModeConnect).into());
+    ui.set_label_wifi_mode_pair(tr(Key::WifiModePair).into());
+    ui.set_label_wifi_pair_placeholder(tr(Key::WifiPairPlaceholder).into());
+    ui.set_label_wifi_pin_placeholder(tr(Key::WifiPinPlaceholder).into());
+    ui.set_label_search_placeholder(tr(Key::SearchPlaceholder).into());
+    ui.set_label_live_badge(tr(Key::BadgeLive).into());
+    ui.set_label_focus_window(tr(Key::ActionFocusWindow).into());
+    ui.set_label_stop_session(tr(Key::ActionStopSession).into());
+    ui.set_label_connect_all(tr(Key::ActionConnectAll).into());
+    ui.set_label_stop_all(tr(Key::ActionStopAll).into());
+    ui.set_label_usb_to_wifi(tr(Key::ActionUsbToWifi).into());
+    ui.set_label_quick_shot(tr(Key::ActionQuickShot).into());
+    ui.set_label_copy_id(tr(Key::ActionCopyId).into());
+    ui.set_label_copy_ip(tr(Key::ActionCopyIp).into());
+    ui.set_label_rename_device(tr(Key::ActionRenameDevice).into());
+    ui.set_label_nickname_placeholder(tr(Key::NicknamePlaceholder).into());
+    ui.set_label_apply(tr(Key::PrefApply).into());
+    ui.set_label_diagnostics_title(tr(Key::DiagnosticsTitle).into());
+    ui.set_label_diag_adb(tr(Key::DiagAdbLabel).into());
+    ui.set_label_diag_host_ip(tr(Key::DiagHostIpLabel).into());
+    ui.set_label_diag_ios(tr(Key::DiagIosStackLabel).into());
+    ui.set_label_diag_updates(tr(Key::DiagUpdatesLabel).into());
+    ui.set_label_check_updates(tr(Key::DiagCheckUpdates).into());
+
+    ui.set_label_inspector_title(tr(Key::InspectorTitle).into());
+    ui.set_label_inspector_serial(tr(Key::InspectorSerial).into());
+    ui.set_label_inspector_hardware(tr(Key::InspectorHardware).into());
+    ui.set_label_inspector_system(tr(Key::InspectorSystem).into());
+    ui.set_label_inspector_display(tr(Key::InspectorDisplay).into());
+    ui.set_label_inspector_transport(tr(Key::InspectorTransport).into());
+    ui.set_label_inspector_caps(tr(Key::InspectorCapabilities).into());
+
+    sync_launcher_summary(ui, settings);
+    sync_menubar_if_needed(ui, settings);
+
+    // Push live visual & rail updates to all active mirrors.
+    let mirrors: Vec<ActiveMirror> = MIRRORS.lock().unwrap().clone();
+    for m in &mirrors {
+        if let Some(w) = m.window.upgrade() {
+            w.set_pin_on_top(settings.mirror_always_on_top);
+        }
+        if let Some(p) = m.panel.upgrade() {
+            p.global::<Theme>().set_mode(theme_idx);
+            p.set_show_info(settings.show_rail_info);
+            p.set_compact(settings.compact_rail);
+            p.set_output_dir_set(settings.has_output_dir());
+            set_rail_labels(&p);
+        }
+    }
+    if let Some(ap_panel) = AIRPLAY_PANEL
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|w| w.upgrade())
+    {
+        ap_panel.global::<Theme>().set_mode(theme_idx);
+        ap_panel.set_show_info(settings.show_rail_info);
+        ap_panel.set_compact(settings.compact_rail);
+        ap_panel.set_output_dir_set(settings.has_output_dir());
+        set_rail_labels(&ap_panel);
+    }
+    if let Some(ap_win) = AIRPLAY_WINDOW
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|w| w.upgrade())
+    {
+        ap_win.set_pin_on_top(settings.mirror_always_on_top);
+        if let Some(ap_panel) = AIRPLAY_PANEL
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|w| w.upgrade())
+        {
+            place_panel(&ap_win, &ap_panel);
+        }
+    }
+    arrange_live_mirrors();
+    refresh_launcher(ui);
+}
+
+/// Updates the top environment/preset summary chips and remembered Wi-Fi pills.
+fn sync_launcher_summary(ui: &AppWindow, settings: &Settings) {
+    let audio_tag = if !settings.audio_enabled {
+        "No Audio"
+    } else if settings.start_muted {
+        "Muted"
+    } else {
+        "Audio"
+    };
+    let mut summary_tags = vec![settings.stream_summary(), audio_tag.to_string()];
+    if settings.read_only {
+        summary_tags.push(tr(Key::QuickReadOnly).to_string());
+    } else if settings.turn_screen_off {
+        summary_tags.push(tr(Key::QuickScreenOff).to_string());
+    }
+    ui.set_stream_title(tr(Key::StreamPreset).into());
+    ui.set_stream_value(summary_tags.join(" · ").into());
+
+    ui.set_active_preset(settings.active_stream_preset().into());
+    ui.set_quick_audio(settings.audio_enabled);
+    ui.set_quick_screen_off(settings.turn_screen_off);
+    ui.set_quick_stay_awake(settings.stay_awake);
+    ui.set_quick_show_touches(settings.show_touches);
+    ui.set_quick_read_only(settings.read_only);
+
+    ui.set_folder_title(tr(Key::CaptureFolderSet).into());
+    let has_dir = settings.has_output_dir();
+    ui.set_output_dir_set(has_dir);
+    if let Some(path) = settings.output_path() {
+        let short = path
+            .file_name()
+            .map(|f| format!("…/{}", f.to_string_lossy()))
+            .unwrap_or_else(|| path.display().to_string());
+        ui.set_folder_value(short.into());
+    } else {
+        ui.set_folder_value(tr(Key::CaptureFolderUnset).into());
+    }
+
+    if let Some(dir) = pantul_core::settings::data_dir() {
+        let rem = pantul_android::remember::load(&dir);
+        let addrs: Vec<slint::SharedString> = rem
+            .endpoints
+            .iter()
+            .map(|e| slint::SharedString::from(e.address()))
+            .collect();
+        ui.set_remembered_endpoints(slint::ModelRc::new(slint::VecModel::from(addrs)));
+    }
+
+    let airplay_on = AIRPLAY_RUNNING.load(Relaxed);
+    let mirror_count = MIRRORS.lock().map(|m| m.len()).unwrap_or(0) + usize::from(airplay_on);
+    ui.set_airplay_active(airplay_on);
+    ui.set_has_active_sessions(mirror_count > 0);
+    if mirror_count > 0 {
+        ui.set_session_badge_text(format!("{mirror_count} {}", tr(Key::ActiveSessions)).into());
+    } else {
+        ui.set_session_badge_text(tr(Key::NoActiveSessions).into());
+    }
+}
+
+/// Rebuilds and installs the native menu bar only when its labels or item
+/// availability changed.
+pub fn sync_menubar_if_needed(ui: &AppWindow, settings: &Settings) {
+    let lang = Lang::from_tag(&settings.lang);
+    let has_folder = settings.has_output_dir();
+    let show_airplay = ui.get_platform() == 1;
+    let sig = (lang, has_folder, show_airplay);
+    {
+        let mut prev = MENUBAR_STATE.lock().unwrap();
+        if *prev == Some(sig) {
+            return;
+        }
+        *prev = Some(sig);
+    }
+    install_menubar_now(lang, has_folder, show_airplay);
+}
+
+/// Unconditionally installs the native menu bar (used by post-startup hook).
+pub fn force_install_menubar(ui: &AppWindow, settings: &Settings) {
+    let lang = Lang::from_tag(&settings.lang);
+    let has_folder = settings.has_output_dir();
+    let show_airplay = ui.get_platform() == 1;
+    *MENUBAR_STATE.lock().unwrap() = Some((lang, has_folder, show_airplay));
+    install_menubar_now(lang, has_folder, show_airplay);
+}
+
+fn install_menubar_now(lang: Lang, has_folder: bool, show_airplay: bool) {
+    let labels = crate::menubar::Labels {
+        preferences: t(lang, Key::Preferences).to_string(),
+        open_folder: t(lang, Key::OpenFolder).to_string(),
+        refresh: t(lang, Key::Refresh).to_string(),
+        airplay: t(lang, Key::Airplay).to_string(),
+        quit: t(lang, Key::Quit).to_string(),
+        device: t(lang, Key::DeviceMenu).to_string(),
+    };
+    crate::menubar::install(crate::menubar::build(&labels, has_folder, show_airplay));
+}
+
+/// Connects directly to a user-typed wireless `IP` or `IP:Port` on a worker
+/// thread so a slow host never freezes the UI.
+pub fn connect_wifi_direct(ui: &AppWindow, raw: &str) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        ui.set_status_is_hint(false);
+        ui.set_status_text(tr(Key::WifiInvalidAddress).into());
+        return;
+    }
+    let normalized = if trimmed.contains(':') {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}:{}", pantul_android::wireless::TCPIP_PORT)
+    };
+    let Some((host, port)) = pantul_android::wireless::parse_endpoint(&normalized) else {
+        ui.set_status_is_hint(false);
+        ui.set_status_text(tr(Key::WifiInvalidAddress).into());
+        return;
+    };
+    ui.set_status_is_hint(false);
+    ui.set_status_text(format!("{}{host}:{port}…", tr(Key::WifiConnectingTo)).into());
+
+    let ui_weak = ui.as_weak();
+    std::thread::Builder::new()
+        .name("wifi-direct".into())
+        .spawn(move || {
+            let client = AdbClient::default();
+            if let Some(dir) = pantul_core::settings::data_dir() {
+                if let Ok(adb_bin) = pantul_android::adb::ensure_adb(&dir) {
+                    if matches!(
+                        pantul_android::client::check_server(
+                            &client,
+                            pantul_android::client::SERVER_VERSION
+                        ),
+                        pantul_android::client::ServerStatus::NotRunning
+                    ) {
+                        let _ = pantul_android::client::start_server(&adb_bin, client.addr.port());
+                    }
+                }
+            }
+            let outcome = client.connect_device(&host, port);
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(u) = ui_weak.upgrade() else { return };
+                match outcome {
+                    Ok(pantul_android::wireless::Reply::Ok(_)) => {
+                        if let Some(dir) = pantul_core::settings::data_dir() {
+                            let mut rem = pantul_android::remember::load(&dir);
+                            rem.upsert(pantul_android::Endpoint::new(host.clone(), port, None));
+                            pantul_android::remember::save(&dir, &rem);
+                        }
+                        u.set_wifi_address("".into());
+                        u.set_show_wifi_bar(false);
+                        refresh_launcher(&u);
+                        u.set_status_is_hint(false);
+                        u.set_status_text(
+                            format!("{}{host}:{port}", tr(Key::WifiConnectedTo)).into(),
+                        );
+                    }
+                    Ok(pantul_android::wireless::Reply::Failed(reason)) => {
+                        u.set_status_is_hint(false);
+                        u.set_status_text(reason.into());
+                    }
+                    Err(e) => {
+                        u.set_status_is_hint(false);
+                        u.set_status_text(e.to_string().into());
+                    }
+                }
+            });
+        })
+        .ok();
+}
+
+/// Requests hardware/OS specs on a background thread for authorized Android
+/// devices not yet in `DEVICE_SPECS`.
+fn request_specs_in_background(serials: Vec<String>) {
+    let mut to_fetch = Vec::new();
+    {
+        let cached = DEVICE_SPECS.lock().unwrap();
+        let mut inflight_guard = SPECS_IN_FLIGHT.lock().unwrap();
+        let inflight = inflight_guard.get_or_insert_with(HashSet::new);
+        for s in serials {
+            let already = cached.as_ref().is_some_and(|m| m.contains_key(&s));
+            if !already && !inflight.contains(&s) {
+                inflight.insert(s.clone());
+                to_fetch.push(s);
+            }
+        }
+    }
+    if to_fetch.is_empty() {
+        return;
+    }
+    std::thread::Builder::new()
+        .name("adb-specs".into())
+        .spawn(move || {
+            let client = AdbClient::default();
+            let mut any_new = false;
+            for serial in to_fetch {
+                if let Some(specs) = pantul_android::devices::query_specs(&client, &serial) {
+                    DEVICE_SPECS
+                        .lock()
+                        .unwrap()
+                        .get_or_insert_with(HashMap::new)
+                        .insert(serial.clone(), specs);
+                    any_new = true;
+                }
+                if let Some(inflight) = SPECS_IN_FLIGHT.lock().unwrap().as_mut() {
+                    inflight.remove(&serial);
+                }
+            }
+            if any_new {
+                let _ = slint::invoke_from_event_loop(|| {
+                    if let Some(ui) = launcher_window() {
+                        refresh_launcher(&ui);
+                    }
+                });
+            }
+        })
+        .ok();
+}
+
+fn cached_specs(serial: &str) -> Option<DeviceSpecs> {
+    DEVICE_SPECS
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|m| m.get(serial).cloned())
+}
+
+fn is_device_live(id: &str) -> bool {
+    MIRRORS
+        .lock()
+        .map(|list| {
+            list.iter()
+                .any(|m| m.device_serial().as_deref() == Some(id))
+        })
+        .unwrap_or(false)
+}
+
+fn format_android_base_name(d: &AdbDevice, specs: Option<&DeviceSpecs>) -> String {
+    let raw_model = d
+        .model
+        .as_deref()
+        .map(|m| m.replace('_', " "))
+        .unwrap_or_else(|| d.serial.chars().take(16).collect());
+    if let Some(mfg) = specs.and_then(|s| s.manufacturer.as_deref()) {
+        let mfg_clean = mfg.trim();
+        if !mfg_clean.is_empty()
+            && !raw_model
+                .to_ascii_lowercase()
+                .starts_with(&mfg_clean.to_ascii_lowercase())
+        {
+            return format!("{mfg_clean} {raw_model}");
+        }
+    }
+    raw_model
+}
+
+fn format_android_display_name(
+    d: &AdbDevice,
+    specs: Option<&DeviceSpecs>,
+    settings: &Settings,
+) -> String {
+    let base = format_android_base_name(d, specs);
+    if let Some(nick) = settings.nickname_for(&d.serial) {
+        if !nick.eq_ignore_ascii_case(&base) {
+            return format!("{nick} ({base})");
+        }
+    }
+    base
+}
+
+fn format_ios_display_name(d: &pantul_ios::IosDevice, settings: &Settings) -> String {
+    let base = d
+        .name
+        .clone()
+        .unwrap_or_else(|| d.udid.chars().take(14).collect::<String>());
+    if let Some(nick) = settings.nickname_for(&d.udid) {
+        if !nick.eq_ignore_ascii_case(&base) {
+            return format!("{nick} ({base})");
+        }
+    }
+    base
+}
+
+fn pretty_resolution(raw: &str) -> String {
+    if let Some((w, h)) = raw.split_once('x') {
+        if !w.is_empty()
+            && !h.is_empty()
+            && w.chars().all(|c| c.is_ascii_digit())
+            && h.chars().all(|c| c.is_ascii_digit())
+        {
+            return format!("{w}×{h}");
+        }
+    }
+    raw.to_string()
+}
+
+fn format_android_subtitle(d: &AdbDevice, specs: Option<&DeviceSpecs>, advanced: bool) -> String {
+    let mut parts = Vec::new();
+    if let Some(sp) = specs {
+        if let Some(rel) = &sp.android_version {
+            if advanced {
+                match &sp.sdk_int {
+                    Some(sdk) => parts.push(format!("Android {rel} (SDK {sdk})")),
+                    None => parts.push(format!("Android {rel}")),
+                }
+            } else {
+                parts.push(format!("Android {rel}"));
+            }
+        }
+        if advanced {
+            if let Some(res) = &sp.screen_size {
+                parts.push(pretty_resolution(res));
+            }
+        }
+        if let Some(bat) = sp.battery_percent {
+            if sp.battery_charging == Some(true) {
+                parts.push(format!("Batt {bat}% · Charging"));
+            } else {
+                parts.push(format!("Batt {bat}%"));
+            }
+        }
+        if !d.connection.is_wireless() {
+            if let Some(ip) = &sp.wifi_ip {
+                if advanced {
+                    parts.push(format!("Wi-Fi {ip}"));
+                } else {
+                    parts.push("Wi-Fi Ready".to_string());
+                }
+            }
+        } else if !advanced {
+            parts.push("Wireless".to_string());
+        }
+    }
+    if parts.is_empty() {
+        if advanced {
+            if let Some(prod) = &d.product {
+                parts.push(prod.clone());
+            }
+            if let Some(code) = &d.device_code {
+                parts.push(code.clone());
+            }
+            parts.push(d.serial.clone());
+        } else {
+            parts.push(state_label(&d.state).to_string());
+        }
+    }
+    parts.join(" · ")
+}
+
+fn android_matches_filter(
+    d: &AdbDevice,
+    specs: Option<&DeviceSpecs>,
+    settings: &Settings,
+    q: &str,
+) -> bool {
+    if q.is_empty() {
+        return true;
+    }
+    let contains = |opt: Option<&str>| opt.is_some_and(|s| s.to_ascii_lowercase().contains(q));
+    d.serial.to_ascii_lowercase().contains(q)
+        || d.connection.badge().to_ascii_lowercase().contains(q)
+        || contains(d.model.as_deref())
+        || contains(d.product.as_deref())
+        || contains(d.device_code.as_deref())
+        || contains(settings.nickname_for(&d.serial))
+        || contains(specs.and_then(|s| s.manufacturer.as_deref()))
+        || contains(specs.and_then(|s| s.wifi_ip.as_deref()))
+        || contains(specs.and_then(|s| s.android_version.as_deref()))
+}
+
+fn ios_matches_filter(d: &pantul_ios::IosDevice, settings: &Settings, q: &str) -> bool {
+    if q.is_empty() {
+        return true;
+    }
+    let contains = |opt: Option<&str>| opt.is_some_and(|s| s.to_ascii_lowercase().contains(q));
+    let transport = d.transport_badge().to_ascii_lowercase();
+    d.udid.to_ascii_lowercase().contains(q)
+        || transport.contains(q)
+        || contains(d.name.as_deref())
+        || contains(d.model.as_deref())
+        || contains(d.ios.as_deref())
+        || contains(d.network_ip.as_deref())
+        || contains(settings.nickname_for(&d.udid))
+}
+
+/// True when a USB-attached Android phone is *also* currently authorized over
+/// Wi-Fi (`WifiTcp` matching its `wlan0` IP or `WifiTls` matching its serial).
+fn is_usb_android_linked_on_wifi(
+    d: &AdbDevice,
+    all: &[AdbDevice],
+    specs: Option<&DeviceSpecs>,
+) -> bool {
+    if !matches!(d.connection, pantul_android::devices::Connection::Usb) {
+        return false;
+    }
+    let tls_match = all.iter().any(|w| {
+        w.state.is_authorized()
+            && matches!(
+                &w.connection,
+                pantul_android::devices::Connection::WifiTls { serialno: Some(sn) } if sn == &d.serial
+            )
+    });
+    if tls_match {
+        return true;
+    }
+    if let Some(ip) = specs.and_then(|s| s.wifi_ip.as_deref()) {
+        return all.iter().any(|w| {
+            w.state.is_authorized()
+                && matches!(
+                    &w.connection,
+                    pantul_android::devices::Connection::WifiTcp { host, .. } if host == ip
+                )
+        });
+    }
+    false
+}
+
+/// Updates the Selected Device Inspector card from the currently selected row.
+pub fn sync_selected_inspector(ui: &AppWindow) {
+    let selected = ui.get_selected();
+    let settings = pantul_core::settings::load();
+    if selected < 0 {
+        ui.set_inspector_visible(false);
+        ui.set_inspector_raw_id("".into());
+        ui.set_inspector_ready(false);
+        ui.set_inspector_is_live(false);
+        ui.set_inspector_can_usb_to_wifi(false);
+        ui.set_inspector_ip("".into());
+        return;
+    }
+    let idx = selected as usize;
+    if ui.get_platform() == 0 {
+        let devices = DEVICES.lock().unwrap();
+        let Some(d) = devices.get(idx) else {
+            ui.set_inspector_visible(false);
+            ui.set_inspector_raw_id("".into());
+            ui.set_inspector_ready(false);
+            ui.set_inspector_is_live(false);
+            ui.set_inspector_can_usb_to_wifi(false);
+            ui.set_inspector_ip("".into());
+            return;
+        };
+        let raw_id = d.serial.clone();
+        let id_changed = ui.get_inspector_raw_id().as_str() != raw_id;
+        ui.set_inspector_raw_id(raw_id.clone().into());
+        if id_changed || !ui.get_show_nickname_editor() {
+            ui.set_inspector_nickname(settings.nickname_for(&raw_id).unwrap_or("").into());
+            if id_changed {
+                ui.set_show_nickname_editor(false);
+            }
+        }
+
+        let specs = cached_specs(&d.serial);
+        let all_devs = ALL_DEVICES.lock().unwrap().clone();
+        let wifi_linked = is_usb_android_linked_on_wifi(d, &all_devs, specs.as_ref());
+        let authorized = d.state.is_authorized();
+        let live = is_device_live(&raw_id);
+        let resolved_ip = match &d.connection {
+            pantul_android::devices::Connection::WifiTcp { host, .. } => Some(host.clone()),
+            _ => specs.as_ref().and_then(|s| s.wifi_ip.clone()),
+        };
+
+        ui.set_inspector_visible(true);
+        ui.set_inspector_serial(raw_id.into());
+        ui.set_inspector_ready(authorized);
+        ui.set_inspector_is_live(live);
+        ui.set_inspector_can_usb_to_wifi(
+            authorized
+                && matches!(d.connection, pantul_android::devices::Connection::Usb)
+                && !wifi_linked,
+        );
+        ui.set_inspector_ip(resolved_ip.clone().unwrap_or_default().into());
+
+        let hw = {
+            let mut v = Vec::new();
+            if let Some(mfg) = specs.as_ref().and_then(|s| s.manufacturer.as_ref()) {
+                v.push(mfg.clone());
+            }
+            if let Some(m) = &d.model {
+                v.push(m.replace('_', " "));
+            }
+            if let Some(code) = &d.device_code {
+                v.push(format!("({code})"));
+            }
+            let base = if v.is_empty() {
+                "—".to_string()
+            } else {
+                v.join(" ")
+            };
+            if let Some(abi) = specs.as_ref().and_then(|s| s.abi.as_ref()) {
+                format!("{base} · {abi}")
+            } else {
+                base
+            }
+        };
+        ui.set_inspector_hardware(hw.into());
+
+        let sys = match &specs {
+            Some(sp) => {
+                let mut v = Vec::new();
+                if let Some(rel) = &sp.android_version {
+                    match &sp.sdk_int {
+                        Some(sdk) => v.push(format!("Android {rel} (SDK {sdk})")),
+                        None => v.push(format!("Android {rel}")),
+                    }
+                }
+                if let Some(bat) = sp.battery_percent {
+                    if sp.battery_charging == Some(true) {
+                        v.push(format!("Batt {bat}% (Charging)"));
+                    } else {
+                        v.push(format!("Batt {bat}%"));
+                    }
+                }
+                if v.is_empty() {
+                    state_label(&d.state).to_string()
+                } else {
+                    v.join(" · ")
+                }
+            }
+            None => d
+                .product
+                .clone()
+                .unwrap_or_else(|| state_label(&d.state).to_string()),
+        };
+        ui.set_inspector_system(sys.into());
+
+        let disp = match &specs {
+            Some(sp) => match (&sp.screen_size, sp.density_dpi) {
+                (Some(res), Some(dpi)) => format!("{} · {dpi} dpi", pretty_resolution(res)),
+                (Some(res), None) => pretty_resolution(res),
+                (None, Some(dpi)) => format!("{dpi} dpi"),
+                (None, None) => "—".to_string(),
+            },
+            None => "—".to_string(),
+        };
+        ui.set_inspector_display(disp.into());
+
+        let mut transport = match (d.transport_id, wifi_linked) {
+            (Some(tid), true) => format!("USB + Wi-Fi (#{tid})"),
+            (None, true) => "USB + Wi-Fi".to_string(),
+            (Some(tid), false) => format!("{} (#{tid})", d.connection.badge()),
+            (None, false) => d.connection.badge(),
+        };
+        if !d.connection.is_wireless() {
+            if let Some(ip) = &resolved_ip {
+                transport.push_str(&format!(" · Wi-Fi {ip}"));
+            }
+        }
+        ui.set_inspector_transport(transport.into());
+
+        ui.set_cap_video(authorized);
+        ui.set_cap_audio(authorized && settings.audio_enabled);
+        ui.set_cap_control(authorized && !settings.read_only);
+        ui.set_cap_record(authorized && settings.video_codec != "h265");
+        ui.set_cap_clipboard(authorized && !settings.read_only);
+        ui.set_cap_autoshot(authorized);
+    } else {
+        let devices = IOS_DEVICES.lock().unwrap();
+        let Some(d) = devices.get(idx) else {
+            ui.set_inspector_visible(false);
+            ui.set_inspector_raw_id("".into());
+            ui.set_inspector_ready(false);
+            ui.set_inspector_is_live(false);
+            ui.set_inspector_can_usb_to_wifi(false);
+            ui.set_inspector_ip("".into());
+            return;
+        };
+        let raw_id = d.udid.clone();
+        let id_changed = ui.get_inspector_raw_id().as_str() != raw_id;
+        ui.set_inspector_raw_id(raw_id.clone().into());
+        if id_changed || !ui.get_show_nickname_editor() {
+            ui.set_inspector_nickname(settings.nickname_for(&raw_id).unwrap_or("").into());
+            if id_changed {
+                ui.set_show_nickname_editor(false);
+            }
+        }
+
+        let live = is_device_live(&raw_id);
+        let ios_ready = d.paired || d.wireless;
+        ui.set_inspector_visible(true);
+        ui.set_inspector_serial(raw_id.into());
+        ui.set_inspector_ready(ios_ready);
+        ui.set_inspector_is_live(live);
+        ui.set_inspector_can_usb_to_wifi(d.usb && d.paired && !d.wireless);
+        ui.set_inspector_ip(d.network_ip.clone().unwrap_or_default().into());
+        ui.set_inspector_hardware(
+            d.model
+                .clone()
+                .or_else(|| d.name.clone())
+                .unwrap_or_else(|| "iPhone / iPad".into())
+                .into(),
+        );
+
+        let ddi_tag = CACHED_DDI_TAG.lock().unwrap().clone();
+        let base_sys = if !ios_ready {
+            tr(Key::StatusIosTrustFirst).to_string()
+        } else {
+            d.ios
+                .as_ref()
+                .map(|v| format!("iOS {v} · CoreDevice"))
+                .unwrap_or_else(|| "CoreDevice".into())
+        };
+        let full_sys = match ddi_tag {
+            Some(tag) if !tag.is_empty() && ios_ready => format!("{base_sys} · DDI {tag}"),
+            _ => base_sys,
+        };
+        ui.set_inspector_system(full_sys.into());
+
+        let receiver = settings.effective_airplay_name();
+        ui.set_inspector_display(format!("HEVC Stream · AirPlay \"{receiver}\"").into());
+
+        let mux_transport = format!("{} (usbmuxd)", d.transport_badge());
+        let full_transport = match (&d.network_ip, CACHED_HOST_IP.lock().unwrap().clone()) {
+            (Some(dev_ip), _) => format!("{mux_transport} · {dev_ip}"),
+            (None, Some(host_ip)) => format!("{mux_transport} · Host {host_ip}"),
+            (None, None) => mux_transport,
+        };
+        ui.set_inspector_transport(full_transport.into());
+
+        ui.set_cap_video(ios_ready);
+        ui.set_cap_audio(false);
+        ui.set_cap_control(ios_ready);
+        ui.set_cap_record(false);
+        ui.set_cap_clipboard(ios_ready);
+        ui.set_cap_autoshot(ios_ready);
+    }
+}
 
 /// The AirPlay stage's frame tap, for screenshots.
 ///
@@ -192,6 +988,16 @@ static AIRPLAY_AUTO_SHOT: Mutex<Option<AutoShotTask>> = Mutex::new(None);
 /// Remembers the launcher window (to hide/show it around mirrors).
 pub fn set_launcher(ui: &AppWindow) {
     *LAUNCHER.lock().unwrap() = Some(ui.as_weak());
+}
+
+/// The launcher window, with the `LAUNCHER` lock already released.
+///
+/// Never write `if let Some(ui) = LAUNCHER.lock()...upgrade()`: the guard lives
+/// for the whole `if let` body, so anything inside that reaches `LAUNCHER`
+/// again (e.g. `refresh_launcher` → `list_devices`) deadlocks the UI thread.
+fn launcher_window() -> Option<AppWindow> {
+    let weak = LAUNCHER.lock().ok().and_then(|g| g.clone());
+    weak.and_then(|w| w.upgrade())
 }
 
 /// True while at least one Android, iOS, or AirPlay mirror session is active.
@@ -260,7 +1066,9 @@ fn list_devices(data_dir: &std::path::Path) -> Result<Vec<AdbDevice>, String> {
     // Reconnecting is slow when a remembered address is dead (a TCP connect
     // to nothing takes seconds). It runs on a worker thread so the launcher
     // never freezes; this function only reports what is known right now.
-    start_background_connect(data_dir.to_path_buf());
+    if pantul_core::settings::load().auto_reconnect_wifi {
+        start_background_connect(data_dir.to_path_buf());
+    }
 
     let outcome = LAST_OUTCOME.lock().unwrap().clone();
 
@@ -272,7 +1080,7 @@ fn list_devices(data_dir: &std::path::Path) -> Result<Vec<AdbDevice>, String> {
             false
         }
     };
-    if let Some(launcher) = LAUNCHER.lock().unwrap().as_ref().and_then(|w| w.upgrade()) {
+    if let Some(launcher) = launcher_window() {
         if launcher.get_needs_pair_code() != waiting {
             launcher.set_needs_pair_code(waiting);
         }
@@ -313,6 +1121,9 @@ pub fn refresh_launcher(ui: &AppWindow) {
     if !ui.window().is_visible() {
         return;
     }
+    let settings = pantul_core::settings::load();
+    sync_launcher_summary(ui, &settings);
+
     if ui.get_platform() != 0 {
         refresh_ios_launcher(ui);
         return;
@@ -322,129 +1133,438 @@ pub fn refresh_launcher(ui: &AppWindow) {
         ui.set_status_text("could not resolve the app data directory".into());
         return;
     };
+    let adb_port = AdbClient::default().addr.port();
     match list_devices(&data_dir) {
         Ok(devices) => {
-            let names: Vec<slint::SharedString> = devices
-                .iter()
-                .map(|d| {
-                    slint::SharedString::from(
-                        d.model
-                            .clone()
-                            .unwrap_or_else(|| d.serial.chars().take(12).collect()),
-                    )
-                })
-                .collect();
-            let statuses: Vec<slint::SharedString> = devices
-                .iter()
-                .map(|d| slint::SharedString::from(state_label(&d.state)))
-                .collect();
-            let ready: Vec<bool> = devices.iter().map(|d| d.state.is_authorized()).collect();
+            LAST_ANDROID_COUNT.store(devices.len(), Relaxed);
+            ui.set_android_count_badge(devices.len().to_string().into());
+            ui.set_ios_count_badge(LAST_IOS_COUNT.load(Relaxed).to_string().into());
+            ui.set_daemon_title(format!("ADB :{adb_port}").into());
+            let rem_count = pantul_android::remember::load(&data_dir).endpoints.len();
+            if rem_count > 0 {
+                ui.set_daemon_value(format!("{} · {rem_count} Wi-Fi", tr(Key::DaemonReady)).into());
+            } else {
+                ui.set_daemon_value(tr(Key::DaemonReady).into());
+            }
+            ui.set_daemon_ok(true);
 
-            ui.set_device_names(slint::ModelRc::new(slint::VecModel::from(names)));
-            ui.set_device_statuses(slint::ModelRc::new(slint::VecModel::from(statuses)));
-            ui.set_device_ready(slint::ModelRc::new(slint::VecModel::from(ready)));
+            // Trigger non-blocking specs query for newly authorized devices.
+            let auth_serials: Vec<String> = devices
+                .iter()
+                .filter(|d| d.state.is_authorized())
+                .map(|d| d.serial.clone())
+                .collect();
+            request_specs_in_background(auth_serials);
+
+            if devices.is_empty() {
+                *LAST_ANDROID_WIFI_NOTICE.lock().unwrap() = None;
+            }
+            let auto_notice = LAST_ANDROID_WIFI_NOTICE.lock().unwrap().clone();
             let guide = GUIDE.lock().unwrap().clone();
-            let shown = match &guide {
-                Some(guide) => guide.clone(),
-                None if devices.is_empty() => tr(Key::StatusNoAndroid).to_string(),
-                None => tr(Key::StatusPickDevice).to_string(),
+            let shown = match (&guide, &auto_notice) {
+                (Some(guide), _) => guide.clone(),
+                (None, _) if devices.is_empty() => tr(Key::StatusNoAndroidGuide).to_string(),
+                (None, Some(notice)) => notice.clone(),
+                (None, None) => tr(Key::StatusPickDevice).to_string(),
             };
-            // Only the ordinary "pick a device" line is a hint; anything else
-            // is worth showing even when the list is full.
             let is_hint = guide.is_none() && !devices.is_empty();
             log::debug!("android: launcher status (hint={is_hint}): {shown}");
             ui.set_status_is_hint(is_hint);
             ui.set_status_text(shown.into());
 
-            // Keep a valid selection (first ready device by default).
-            let selected = ui.get_selected();
-            let still_valid = selected >= 0
-                && (selected as usize) < devices.len()
-                && devices[selected as usize].state.is_authorized();
-            if !still_valid {
-                let first_ready = devices.iter().position(|d| d.state.is_authorized());
-                ui.set_selected(first_ready.map(|i| i as i32).unwrap_or(-1));
-            }
-            *DEVICES.lock().unwrap() = devices;
+            *ALL_DEVICES.lock().unwrap() = devices;
+            render_android_devices(ui, &settings);
         }
         Err(e) => {
             log::warn!("android: device list failed: {e}");
+            ui.set_daemon_title(format!("ADB :{adb_port}").into());
+            ui.set_daemon_value(tr(Key::DaemonOffline).into());
+            ui.set_daemon_ok(false);
+            ui.set_total_unfiltered_devices(0);
+            ui.set_ready_unmirrored_count(0);
+            ui.set_devices(slint::ModelRc::new(slint::VecModel::from(
+                Vec::<DeviceEntry>::new(),
+            )));
             ui.set_device_names(slint::ModelRc::new(slint::VecModel::from(Vec::<
                 slint::SharedString,
             >::new(
             ))));
-            // A real failure, not the "pick a device" hint.
             ui.set_status_is_hint(false);
             ui.set_status_text(e.into());
+            ALL_DEVICES.lock().unwrap().clear();
             DEVICES.lock().unwrap().clear();
             ui.set_selected(-1);
+            sync_selected_inspector(ui);
         }
     }
 }
 
+fn render_android_devices(ui: &AppWindow, settings: &Settings) {
+    let all = ALL_DEVICES.lock().unwrap().clone();
+    ui.set_total_unfiltered_devices(all.len() as i32);
+
+    let prev_serial = {
+        let prev = DEVICES.lock().unwrap();
+        let sel = ui.get_selected();
+        if sel >= 0 {
+            prev.get(sel as usize).map(|d| d.serial.clone())
+        } else {
+            None
+        }
+    };
+
+    let query = ui.get_device_filter().trim().to_ascii_lowercase();
+    let all_snapshot = all.clone();
+    let filtered: Vec<AdbDevice> = all
+        .into_iter()
+        .filter(|d| {
+            let sp = cached_specs(&d.serial);
+            android_matches_filter(d, sp.as_ref(), settings, &query)
+        })
+        .collect();
+
+    let entries: Vec<DeviceEntry> = filtered
+        .iter()
+        .map(|d| {
+            let sp = cached_specs(&d.serial);
+            let live = is_device_live(&d.serial);
+            let wifi_linked = is_usb_android_linked_on_wifi(d, &all_snapshot, sp.as_ref());
+            let transport_badge = if wifi_linked {
+                "USB + Wi-Fi".to_string()
+            } else {
+                d.connection.badge()
+            };
+            let transport_kind = if wifi_linked {
+                "wifi"
+            } else {
+                d.connection.kind_tag()
+            };
+            DeviceEntry {
+                name: format_android_display_name(d, sp.as_ref(), settings).into(),
+                subtitle: format_android_subtitle(d, sp.as_ref(), settings.is_advanced_mode())
+                    .into(),
+                transport: transport_badge.into(),
+                transport_kind: transport_kind.into(),
+                status: state_label(&d.state).into(),
+                serial: d.serial.clone().into(),
+                ready: d.state.is_authorized(),
+                live,
+                alias: settings.nickname_for(&d.serial).unwrap_or("").into(),
+            }
+        })
+        .collect();
+
+    let ready_unmirrored = entries.iter().filter(|e| e.ready && !e.live).count() as i32;
+    ui.set_ready_unmirrored_count(ready_unmirrored);
+
+    let names: Vec<slint::SharedString> = entries.iter().map(|e| e.name.clone()).collect();
+    let statuses: Vec<slint::SharedString> = entries.iter().map(|e| e.status.clone()).collect();
+    let ready: Vec<bool> = entries.iter().map(|e| e.ready).collect();
+
+    ui.set_devices(slint::ModelRc::new(slint::VecModel::from(entries)));
+    ui.set_device_names(slint::ModelRc::new(slint::VecModel::from(names)));
+    ui.set_device_statuses(slint::ModelRc::new(slint::VecModel::from(statuses)));
+    ui.set_device_ready(slint::ModelRc::new(slint::VecModel::from(ready)));
+
+    // Prefer wireless over USB for default initial selection so unplugging the
+    // USB cable mid-mirror does not interrupt the stream.
+    let next_sel = prev_serial
+        .and_then(|s| filtered.iter().position(|d| d.serial == s))
+        .or_else(|| {
+            let cur = ui.get_selected();
+            (cur >= 0 && (cur as usize) < filtered.len()).then_some(cur as usize)
+        })
+        .or_else(|| {
+            filtered
+                .iter()
+                .position(|d| d.state.is_authorized() && d.connection.is_wireless())
+        })
+        .or_else(|| filtered.iter().position(|d| d.state.is_authorized()))
+        .or_else(|| (!filtered.is_empty()).then_some(0))
+        .map(|i| i as i32)
+        .unwrap_or(-1);
+
+    *DEVICES.lock().unwrap() = filtered;
+    ui.set_selected(next_sel);
+    sync_selected_inspector(ui);
+}
+
 /// Fills the launcher with the iOS devices usbmuxd reports.
 fn refresh_ios_launcher(ui: &AppWindow) {
+    let settings = pantul_core::settings::load();
+    let mux_up = pantul_ios::daemon_available();
+    ui.set_daemon_title("usbmuxd".into());
+    ui.set_daemon_ok(mux_up);
+    ui.set_daemon_value(
+        if AIRPLAY_RUNNING.load(Relaxed) {
+            "AirPlay Active".to_string()
+        } else if mux_up {
+            format!("{} · AirPlay", tr(Key::DaemonReady))
+        } else {
+            tr(Key::DaemonOffline).to_string()
+        }
+        .into(),
+    );
+
     match pantul_ios::list_devices() {
         Ok(mut devices) => {
-            // Name/model/iOS version make the rows readable; a locked or
-            // unpaired device simply keeps the UDID (this runs its own
-            // runtime, so it must stay outside the listing call).
-            let described: Vec<pantul_ios::IosDevice> =
-                devices.iter().map(pantul_ios::describe).collect();
-            devices = described;
-            let names: Vec<slint::SharedString> = devices
-                .iter()
-                .map(|d| {
-                    slint::SharedString::from(
-                        d.name
-                            .clone()
-                            .unwrap_or_else(|| d.udid.chars().take(12).collect::<String>()),
-                    )
-                })
-                .collect();
-            let statuses: Vec<slint::SharedString> = devices
-                .iter()
-                .map(|d| {
-                    slint::SharedString::from(match (&d.ios, d.wireless) {
-                        (Some(v), true) => format!("iOS {v} · Wi-Fi"),
-                        (Some(v), false) => format!("iOS {v} · USB"),
-                        (None, true) => "Wi-Fi".to_string(),
-                        (None, false) => "USB".to_string(),
-                    })
-                })
-                .collect();
-            let ready = vec![true; devices.len()];
-
-            ui.set_device_names(slint::ModelRc::new(slint::VecModel::from(names)));
-            ui.set_device_statuses(slint::ModelRc::new(slint::VecModel::from(statuses)));
-            ui.set_device_ready(slint::ModelRc::new(slint::VecModel::from(ready)));
-            let is_hint = !devices.is_empty();
-            ui.set_status_is_hint(is_hint);
-            ui.set_status_text(
-                if devices.is_empty() {
-                    tr(Key::StatusNoIosGuide)
-                } else {
-                    tr(Key::StatusPickDevice)
-                }
-                .into(),
-            );
-            let selected = ui.get_selected();
-            if selected < 0 || selected as usize >= devices.len() {
-                ui.set_selected(if devices.is_empty() { -1 } else { 0 });
+            // Prune USB auto-arm flags for cables that have been unplugged so
+            // re-plugging over USB re-verifies wireless sync cleanly.
+            if let Some(armed) = IOS_WIFI_ARMED.lock().unwrap().as_mut() {
+                armed.retain(|u| devices.iter().any(|d| &d.udid == u && d.usb));
             }
-            *IOS_DEVICES.lock().unwrap() = devices;
+            if devices.is_empty() {
+                *LAST_IOS_WIFI_NOTICE.lock().unwrap() = None;
+            }
+
+            // Merge cached Lockdown metadata immediately without blocking UI;
+            // newly seen or newly trusted devices are queried & auto-armed in
+            // the background worker below.
+            {
+                let cache = IOS_SPECS.lock().unwrap();
+                for d in &mut devices {
+                    if let Some(cached) = cache.as_ref().and_then(|m| m.get(&d.udid)) {
+                        d.name = cached.name.clone();
+                        d.model = cached.model.clone();
+                        d.ios = cached.ios.clone();
+                        d.wifi_enabled |= cached.wifi_enabled || d.wireless;
+                    }
+                }
+            }
+            request_ios_background_sync(devices.clone(), settings.auto_reconnect_wifi);
+
+            LAST_IOS_COUNT.store(devices.len(), Relaxed);
+            ui.set_ios_count_badge(devices.len().to_string().into());
+            ui.set_android_count_badge(LAST_ANDROID_COUNT.load(Relaxed).to_string().into());
+
+            let any_untrusted = devices.iter().any(|d| !d.paired && !d.wireless);
+            let ios_notice = LAST_IOS_WIFI_NOTICE.lock().unwrap().clone();
+            let (is_hint, msg) = if devices.is_empty() {
+                (false, tr(Key::StatusNoIosGuide).to_string())
+            } else if any_untrusted {
+                (false, tr(Key::StatusIosTrustFirst).to_string())
+            } else if let Some(notice) = ios_notice {
+                (true, notice)
+            } else {
+                (true, tr(Key::StatusPickDevice).to_string())
+            };
+            ui.set_status_is_hint(is_hint);
+            ui.set_status_text(msg.into());
+
+            *ALL_IOS_DEVICES.lock().unwrap() = devices;
+            render_ios_devices(ui, &settings);
         }
         Err(e) => {
+            ui.set_total_unfiltered_devices(0);
+            ui.set_ready_unmirrored_count(0);
+            ui.set_devices(slint::ModelRc::new(slint::VecModel::from(
+                Vec::<DeviceEntry>::new(),
+            )));
             ui.set_device_names(slint::ModelRc::new(slint::VecModel::from(Vec::<
                 slint::SharedString,
             >::new(
             ))));
             ui.set_status_is_hint(false);
             ui.set_status_text(e.into());
+            ALL_IOS_DEVICES.lock().unwrap().clear();
             IOS_DEVICES.lock().unwrap().clear();
             ui.set_selected(-1);
+            sync_selected_inspector(ui);
         }
     }
+}
+
+fn render_ios_devices(ui: &AppWindow, settings: &Settings) {
+    let all = ALL_IOS_DEVICES.lock().unwrap().clone();
+    ui.set_total_unfiltered_devices(all.len() as i32);
+
+    let prev_udid = {
+        let prev = IOS_DEVICES.lock().unwrap();
+        let sel = ui.get_selected();
+        if sel >= 0 {
+            prev.get(sel as usize).map(|d| d.udid.clone())
+        } else {
+            None
+        }
+    };
+
+    let query = ui.get_device_filter().trim().to_ascii_lowercase();
+    let filtered: Vec<pantul_ios::IosDevice> = all
+        .into_iter()
+        .filter(|d| ios_matches_filter(d, settings, &query))
+        .collect();
+
+    let entries: Vec<DeviceEntry> = filtered
+        .iter()
+        .map(|d| {
+            let name = format_ios_display_name(d, settings);
+            let ready = d.paired || d.wireless;
+            let status = if !ready {
+                tr(Key::StatusIosTrustFirst).to_string()
+            } else {
+                d.ios
+                    .as_ref()
+                    .map(|v| format!("iOS {v}"))
+                    .unwrap_or_else(|| tr(Key::DaemonReady).to_string())
+            };
+            let mut sub = Vec::new();
+            if settings.is_advanced_mode() {
+                if let Some(m) = &d.model {
+                    sub.push(m.clone());
+                }
+                if let Some(ip) = &d.network_ip {
+                    sub.push(format!("Wi-Fi {ip}"));
+                }
+                sub.push(format!("UDID {}", d.udid));
+            } else {
+                if let Some(v) = &d.ios {
+                    sub.push(format!("iOS {v}"));
+                }
+                if d.wireless || d.wifi_enabled {
+                    sub.push("Wireless Ready".into());
+                } else {
+                    sub.push("USB Connected".into());
+                }
+            }
+            let live = is_device_live(&d.udid);
+            DeviceEntry {
+                name: name.into(),
+                subtitle: sub.join(" · ").into(),
+                transport: d.transport_badge().into(),
+                transport_kind: if d.wireless || d.wifi_enabled {
+                    "wifi"
+                } else {
+                    "usb"
+                }
+                .into(),
+                status: status.into(),
+                serial: d.udid.clone().into(),
+                ready,
+                live,
+                alias: settings.nickname_for(&d.udid).unwrap_or("").into(),
+            }
+        })
+        .collect();
+
+    let ready_unmirrored = entries.iter().filter(|e| e.ready && !e.live).count() as i32;
+    ui.set_ready_unmirrored_count(ready_unmirrored);
+
+    let names: Vec<slint::SharedString> = entries.iter().map(|e| e.name.clone()).collect();
+    let statuses: Vec<slint::SharedString> = entries.iter().map(|e| e.status.clone()).collect();
+    let ready: Vec<bool> = entries.iter().map(|e| e.ready).collect();
+
+    ui.set_devices(slint::ModelRc::new(slint::VecModel::from(entries)));
+    ui.set_device_names(slint::ModelRc::new(slint::VecModel::from(names)));
+    ui.set_device_statuses(slint::ModelRc::new(slint::VecModel::from(statuses)));
+    ui.set_device_ready(slint::ModelRc::new(slint::VecModel::from(ready)));
+
+    let next_sel = prev_udid
+        .and_then(|u| filtered.iter().position(|d| d.udid == u))
+        .or_else(|| {
+            let cur = ui.get_selected();
+            (cur >= 0 && (cur as usize) < filtered.len()).then_some(cur as usize)
+        })
+        .or_else(|| filtered.iter().position(|d| d.paired || d.wireless))
+        .or_else(|| (!filtered.is_empty()).then_some(0))
+        .map(|i| i as i32)
+        .unwrap_or(-1);
+
+    *IOS_DEVICES.lock().unwrap() = filtered;
+    ui.set_selected(next_sel);
+    sync_selected_inspector(ui);
+}
+
+/// Queries iOS Lockdown metadata (`describe`) and proactively enables wireless
+/// `usbmuxd` sync (`EnableWifiConnections`) for trusted USB-attached iPhones/iPads
+/// on a background worker thread so the UI thread never blocks.
+fn request_ios_background_sync(devices: Vec<pantul_ios::IosDevice>, auto_arm_wifi: bool) {
+    let mut work = Vec::new();
+    {
+        let cache = IOS_SPECS.lock().unwrap();
+        let mut inflight_guard = IOS_IN_FLIGHT.lock().unwrap();
+        let inflight = inflight_guard.get_or_insert_with(HashSet::new);
+        let armed = IOS_WIFI_ARMED.lock().unwrap();
+
+        for d in devices {
+            if !d.paired && !d.wireless {
+                continue;
+            }
+            if inflight.contains(&d.udid) {
+                continue;
+            }
+            let needs_describe = cache
+                .as_ref()
+                .and_then(|m| m.get(&d.udid))
+                .is_none_or(|c| c.name.is_none());
+            let needs_arm = auto_arm_wifi
+                && d.usb
+                && d.paired
+                && !d.wireless
+                && !is_device_live(&d.udid)
+                && !armed.as_ref().is_some_and(|s| s.contains(&d.udid));
+            if needs_describe || needs_arm {
+                inflight.insert(d.udid.clone());
+                work.push((d, needs_arm));
+            }
+        }
+    }
+    if work.is_empty() {
+        return;
+    }
+
+    std::thread::Builder::new()
+        .name("ios-wifi-sync".into())
+        .spawn(move || {
+            let mut changed = false;
+            let mut newly_enabled_wifi = false;
+            for (dev, should_arm) in work {
+                if should_arm {
+                    IOS_WIFI_ARMED
+                        .lock()
+                        .unwrap()
+                        .get_or_insert_with(HashSet::new)
+                        .insert(dev.udid.clone());
+                    match pantul_ios::enable_wifi_connections(&dev.udid) {
+                        Ok(newly_on) => {
+                            log::info!(
+                                "ios: wireless sync armed for {} (newly_enabled={newly_on})",
+                                dev.udid
+                            );
+                            if newly_on {
+                                newly_enabled_wifi = true;
+                            }
+                        }
+                        Err(e) => log::debug!("ios: auto-arm Wi-Fi skipped for {}: {e}", dev.udid),
+                    }
+                }
+                let mut described = pantul_ios::describe(&dev);
+                if should_arm {
+                    described.wifi_enabled = true;
+                }
+                IOS_SPECS
+                    .lock()
+                    .unwrap()
+                    .get_or_insert_with(HashMap::new)
+                    .insert(dev.udid.clone(), described);
+                changed = true;
+
+                if let Some(inflight) = IOS_IN_FLIGHT.lock().unwrap().as_mut() {
+                    inflight.remove(&dev.udid);
+                }
+            }
+            if newly_enabled_wifi {
+                *LAST_IOS_WIFI_NOTICE.lock().unwrap() =
+                    Some(tr(Key::StatusIosAutoWifi).to_string());
+            }
+            if changed {
+                let _ = slint::invoke_from_event_loop(|| {
+                    if let Some(ui) = launcher_window() {
+                        refresh_launcher(&ui);
+                    }
+                });
+            }
+        })
+        .ok();
 }
 
 /// Ends one iPhone capture worker, e.g. when its window closes.
@@ -471,15 +1591,48 @@ fn start_background_connect(data_dir: PathBuf) {
     if CONNECTING.swap(true, Relaxed) {
         return; // a previous attempt is still working
     }
+    let busy_serials: Vec<String> = MIRRORS
+        .lock()
+        .map(|list| list.iter().filter_map(|m| m.device_serial()).collect())
+        .unwrap_or_default();
     let spawned = std::thread::Builder::new()
         .name("auto-connect".into())
         .spawn(move || {
             let client = AdbClient::default();
             let mut armed = ARMED.lock().unwrap().clone();
-            let outcome = pantul_android::auto_connect(&client, &data_dir, &mut armed, 3);
+            let (outcome, newly_armed) = pantul_android::auto_connect_with_busy(
+                &client,
+                &data_dir,
+                &mut armed,
+                &busy_serials,
+                3,
+            );
             *ARMED.lock().unwrap() = armed;
-            log::info!("android: auto-connect {outcome:?}");
+            log::info!("android: auto-connect {outcome:?} (newly_armed={newly_armed:?})");
             *LAST_OUTCOME.lock().unwrap() = Some(outcome);
+            if let Some(addr) = newly_armed {
+                let notice = format!("{}{addr}", tr(Key::StatusAndroidAutoWifi));
+                *LAST_ANDROID_WIFI_NOTICE.lock().unwrap() = Some(notice);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = launcher_window() {
+                        refresh_launcher(&ui);
+                        // Auto-select the new Wi-Fi row if no session is live yet so
+                        // pressing Connect streams over Wi-Fi immediately.
+                        if !has_live_sessions() && ui.get_platform() == 0 {
+                            let pos = DEVICES
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .position(|d| d.serial == addr);
+                            if let Some(i) = pos {
+                                ui.set_selected(i as i32);
+                                sync_selected_inspector(&ui);
+                            }
+                        }
+                        crate::prefs::refresh_if_open(&pantul_core::settings::load());
+                    }
+                });
+            }
             CONNECTING.store(false, Relaxed);
         });
     if spawned.is_err() {
@@ -515,12 +1668,12 @@ pub fn submit_pair_code(ui: &AppWindow) -> Result<(), String> {
 
 fn state_label(state: &DeviceState) -> &str {
     match state {
-        DeviceState::Device => "ready",
-        DeviceState::Unauthorized => "authorize on screen",
-        DeviceState::Offline => "offline",
-        DeviceState::Connecting => "connecting",
-        DeviceState::NoPermissions => "no permission",
-        DeviceState::NotAndroidSystem(_) => "not an Android system",
+        DeviceState::Device => "Ready",
+        DeviceState::Unauthorized => "Authorize on Phone",
+        DeviceState::Offline => "Offline",
+        DeviceState::Connecting => "Connecting",
+        DeviceState::NoPermissions => "No Permission",
+        DeviceState::NotAndroidSystem(_) => "Recovery / Bootloader",
         DeviceState::Other(s) => s.as_str(),
     }
 }
@@ -570,6 +1723,14 @@ pub fn connect(ui: &AppWindow) -> Result<(), String> {
         }
         devices[selected as usize].clone()
     };
+    connect_android_device(ui, device)
+}
+
+fn connect_android_device(ui: &AppWindow, device: AdbDevice) -> Result<(), String> {
+    if is_device_live(&device.serial) {
+        focus_session_by_id(&device.serial);
+        return Ok(());
+    }
     if !device.state.is_authorized() {
         return Err(format!(
             "{} is not ready ({}) — refresh and try again.",
@@ -578,17 +1739,49 @@ pub fn connect(ui: &AppWindow) -> Result<(), String> {
         ));
     }
 
+    let settings = pantul_core::settings::load();
     let data_dir: PathBuf =
         pantul_core::settings::data_dir().ok_or("could not resolve the app data directory")?;
     let serial = device.serial.clone();
-    let label = device.model.clone().unwrap_or_else(|| serial.clone());
+    let specs = cached_specs(&serial);
+    let label = format_android_display_name(&device, specs.as_ref(), &settings);
     log::info!("android: connecting to {serial}");
 
+    let mut caps = Capabilities::android();
+    caps.record = settings.video_codec != "h265";
+    caps.device_control = !settings.read_only;
+    caps.clipboard = !settings.read_only;
     let mirror_id = next_mirror_id();
-    let (mirror, panel) = open_mirror_window_bound(mirror_id, &label, Capabilities::android())?;
+    let (mirror, panel) = open_mirror_window_bound(mirror_id, &label, caps)?;
+    panel.set_info_device(label.clone().into());
+    panel.set_info_stream(if settings.video_codec == "h265" {
+        "H.265".into()
+    } else {
+        "H.264".into()
+    });
     mirror.set_status_text(tr(Key::StatusStartingSession).into());
-    // The winit window registers with the accessor on the next event-loop
-    // pass; start the session (which grabs its native handle) then.
+    if settings.hide_launcher_on_connect {
+        ui.hide().ok();
+    }
+
+    let opts = pantul_android::mirror::Options {
+        max_size: settings.video_max_size,
+        bit_rate: settings.video_bit_rate,
+        max_fps: settings.video_max_fps,
+        codec: if settings.video_codec == "h265" {
+            "h265"
+        } else {
+            "h264"
+        },
+        audio: settings.audio_enabled,
+        control: !settings.read_only,
+        stay_awake: settings.stay_awake,
+        turn_screen_off: settings.turn_screen_off,
+        show_touches: settings.show_touches,
+        power_off_on_close: settings.power_off_on_close,
+    };
+    let start_muted = settings.start_muted;
+
     let ui_weak = ui.as_weak();
     let mirror_weak = mirror.as_weak();
     let serial = serial.clone();
@@ -607,8 +1800,11 @@ pub fn connect(ui: &AppWindow) -> Result<(), String> {
                 show_launcher();
                 return;
             };
-            match AndroidSession::start(&serial, window, &data_dir) {
+            match AndroidSession::start_with_options(&serial, window, &data_dir, &opts, start_muted)
+            {
                 Ok(session) => {
+                    panel.set_has_audio(session.has_audio());
+                    panel.set_muted(session.is_muted());
                     let session = Arc::new(Mutex::new(session));
                     register_mirror(
                         mirror_id,
@@ -622,20 +1818,22 @@ pub fn connect(ui: &AppWindow) -> Result<(), String> {
                         mirror.set_capture_height(h as i32);
                         size_mirror_to_capture(mirror_id, &mirror, &panel, w, h);
                     }
+                    if let Some(u) = ui_weak.upgrade() {
+                        refresh_launcher(&u);
+                    }
                 }
                 Err(e) => {
                     log::warn!("android: {e}");
                     close_mirror_window(&mirror, &panel);
                     show_launcher();
                     if let Some(u) = ui_weak.upgrade() {
+                        u.set_status_is_hint(false);
                         u.set_status_text(e.into());
                     }
                 }
             }
         },
     );
-    // Keep the launcher open so the user can connect a second device (e.g.
-    // Android + iPhone side by side) without hunting for the tray icon.
     Ok(())
 }
 
@@ -650,8 +1848,17 @@ fn connect_ios(ui: &AppWindow) -> Result<(), String> {
         }
         devices[selected as usize].clone()
     };
+    connect_ios_device(ui, device)
+}
+
+fn connect_ios_device(ui: &AppWindow, device: pantul_ios::IosDevice) -> Result<(), String> {
+    if is_device_live(&device.udid) {
+        focus_session_by_id(&device.udid);
+        return Ok(());
+    }
     log::info!("ios: connecting to {}", device.udid);
-    let label = device.name.clone().unwrap_or_else(|| device.udid.clone());
+    let settings = pantul_core::settings::load();
+    let label = format_ios_display_name(&device, &settings);
     // The tunnel handshake takes seconds and must never block the UI thread,
     // or the window freezes while it runs.
     let (tx, rx) = std::sync::mpsc::channel();
@@ -719,8 +1926,14 @@ fn finish_ios_connect(
             caps.device_control = hid.is_some();
 
             let (mirror, panel) = open_mirror_window_bound(mirror_id, label, caps)?;
+            panel.set_has_audio(false);
+            panel.set_info_device(label.into());
+            panel.set_info_stream("HEVC · iOS".into());
             *IOS_LABEL.lock().unwrap() = Some(label.to_string());
             mirror.set_status_text(tr(Key::StatusStartingSession).into());
+            if pantul_core::settings::load().hide_launcher_on_connect {
+                ui.hide().ok();
+            }
             let stop = session.stop_flag();
             *IOS_SESSION.lock().unwrap() = Some(session.udid.clone());
             let view_slot: Arc<Mutex<Option<Box<dyn pantul_video::VideoView>>>> =
@@ -975,6 +2188,7 @@ fn spawn_ios_liveness(
                     w.set_capture_width(cw as i32);
                     w.set_capture_height(ch as i32);
                     if let Some(p) = panel.upgrade() {
+                        p.set_info_stream(format!("{cw}×{ch}").into());
                         size_mirror_to_capture(id, &w, &p, cw, ch);
                     }
                 }
@@ -1004,12 +2218,18 @@ fn spawn_ios_liveness(
 }
 
 /// Starts the AirPlay receiver: a mirror window that appears in the iPhone's
-/// Screen Mirroring menu as "Pantul". No Developer Mode, no USB.
+/// Screen Mirroring menu under the configured receiver name.
 pub fn start_airplay(ui: &AppWindow) -> Result<(), String> {
     if AIRPLAY_RUNNING.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return Err(tr(Key::StatusAirplayRunning).into());
     }
-    let (mirror, panel) = open_mirror_window_with("AirPlay", Capabilities::receive_only())?;
+    let settings = pantul_core::settings::load();
+    let receiver_name = settings.effective_airplay_name();
+    let (mirror, panel) = open_mirror_window_with(&receiver_name, Capabilities::receive_only())?;
+    panel.set_has_audio(false);
+    panel.set_info_device(receiver_name.clone().into());
+    panel.set_info_stream("AirPlay".into());
+    *AIRPLAY_PANEL.lock().unwrap() = Some(panel.as_weak());
     let airplay_rail_shown = Arc::new(AtomicBool::new(true));
     let airplay_fullscreen = Arc::new(AtomicBool::new(false));
     watch_window_rail(
@@ -1018,29 +2238,31 @@ pub fn start_airplay(ui: &AppWindow) -> Result<(), String> {
         airplay_rail_shown.clone(),
         airplay_fullscreen,
     );
-    // The panel must not reach Android's dispatcher: there is no Android
-    // session here, so its buttons would silently do nothing.
     let airplay_panel_weak = panel.as_weak();
     panel.on_toolbar_action(move |name| {
         airplay_action(&name, &airplay_panel_weak, &airplay_rail_shown)
     });
     mirror.set_status_text(tr(Key::StatusWaitingAirplay).into());
-    ui.hide().ok();
+    if settings.hide_launcher_on_connect {
+        ui.hide().ok();
+    } else {
+        refresh_launcher(ui);
+    }
 
     *AIRPLAY_WINDOW.lock().unwrap() = Some(mirror.as_weak());
     let bridge = std::sync::Arc::new(pantul_airplay::FrameBridge::default());
     let stop = std::sync::Arc::new(AtomicBool::new(false));
     *AIRPLAY_STOP.lock().unwrap() = Some(stop.clone());
 
-    // The receiver serves on its own runtime; keep it off the UI thread.
     {
         let bridge = bridge.clone();
         let stop = stop.clone();
+        let receiver_name = receiver_name.clone();
         std::thread::Builder::new()
             .name("airplay".into())
             .spawn(move || {
-                log::info!("airplay: advertising as {}", pantul_airplay::RECEIVER_NAME);
-                match pantul_airplay::run_receiver(pantul_airplay::RECEIVER_NAME, bridge, stop) {
+                log::info!("airplay: advertising as {receiver_name}");
+                match pantul_airplay::run_receiver(&receiver_name, bridge, stop) {
                     Ok(()) => log::info!("airplay: receiver stopped"),
                     Err(e) => log::warn!("airplay: {e}"),
                 }
@@ -1164,6 +2386,7 @@ fn toggle_auto_shot(active: &ActiveMirror) {
         announce(active, &format!("{}{e}", tr(Key::StatusAutoShotFailed)));
         return;
     }
+    let config = autoshot_config_from_settings(&pantul_core::settings::load());
     let stop = Arc::new(AtomicBool::new(false));
     {
         let worker_stop = stop.clone();
@@ -1172,7 +2395,6 @@ fn toggle_auto_shot(active: &ActiveMirror) {
         std::thread::Builder::new()
             .name("auto-shot".into())
             .spawn(move || {
-                let config = pantul_rec::AutoShotConfig::default();
                 let written =
                     pantul_rec::autoshot::run(worker_tap, worker_stop, worker_dir, config);
                 log::info!("auto-shot: stopped after {written} file(s)");
@@ -1239,7 +2461,7 @@ fn airplay_action(name: &str, panel: &Weak<ControlPanel>, rail_shown: &Arc<Atomi
         }
         "shot" | "auto-shot" if !pantul_core::settings::load().has_output_dir() => {
             window.set_status_text(tr(Key::StatusNeedOutputDir).into());
-            if let Some(launcher) = LAUNCHER.lock().unwrap().as_ref().and_then(|w| w.upgrade()) {
+            if let Some(launcher) = launcher_window() {
                 crate::prefs::show(&launcher);
                 let _ = launcher.show();
             }
@@ -1305,6 +2527,7 @@ fn toggle_airplay_auto_shot(window: &MirrorWindow) {
         window.set_status_text(format!("{}{e}", tr(Key::StatusAutoShotFailed)).into());
         return;
     }
+    let config = autoshot_config_from_settings(&pantul_core::settings::load());
     tap.set_enabled(true);
     let stop = Arc::new(AtomicBool::new(false));
     {
@@ -1314,7 +2537,6 @@ fn toggle_airplay_auto_shot(window: &MirrorWindow) {
         std::thread::Builder::new()
             .name("airplay-auto-shot".into())
             .spawn(move || {
-                let config = pantul_rec::AutoShotConfig::default();
                 let written = pantul_rec::autoshot::run(worker_tap, stop, worker_dir, config);
                 log::info!("airplay auto-shot: stopped after {written} file(s)");
             })
@@ -1480,30 +2702,73 @@ fn screen_size(mirror: &MirrorWindow) -> Option<(f32, f32)> {
     screen
 }
 
+/// Builds `AutoShotConfig` from the user's saved Capture preferences.
+fn autoshot_config_from_settings(s: &Settings) -> pantul_rec::AutoShotConfig {
+    let base = pantul_rec::AutoShotConfig::default();
+    pantul_rec::AutoShotConfig {
+        threshold: s.autoshot_luma_threshold(),
+        cooldown: Duration::from_millis(s.autoshot_cooldown_ms.max(200)),
+        settle: Duration::from_millis(s.autoshot_settle_ms.max(100)),
+        ..base
+    }
+}
+
+/// Builds iOS `PollConfig` from the user's saved Capture preferences.
+fn ios_poll_config_from_settings(s: &Settings) -> pantul_ios::autoshot::PollConfig {
+    let base = pantul_ios::autoshot::PollConfig::default();
+    pantul_ios::autoshot::PollConfig {
+        change_ratio: s.autoshot_ios_ratio(),
+        cooldown: Duration::from_millis(s.autoshot_cooldown_ms.max(300)),
+        settle: Duration::from_millis(s.autoshot_settle_ms.max(150)),
+        ..base
+    }
+}
+
 /// Computes the logical `(width, height)` that fits a `w x h` device stream
-/// without letterboxing inside `1 / slot_count` of `screen`.
+/// without letterboxing inside `1 / slot_count` of `screen` using default
+/// 720 px scale and full rail width.
+#[cfg(test)]
 fn compute_capture_window_size(
     w: u32,
     h: u32,
     screen: Option<(f32, f32)>,
     slot_count: usize,
 ) -> Option<(f32, f32)> {
-    use crate::chrome::{PANEL_GAP, PANEL_WIDTH};
-    const LONGEST_SIDE: f32 = 720.0;
+    compute_capture_window_size_with(w, h, screen, slot_count, 720, false)
+}
+
+fn compute_capture_window_size_with(
+    w: u32,
+    h: u32,
+    screen: Option<(f32, f32)>,
+    slot_count: usize,
+    max_dim: u32,
+    compact_rail: bool,
+) -> Option<(f32, f32)> {
+    use crate::chrome::{panel_width, PANEL_GAP};
     if w == 0 || h == 0 {
         return None;
     }
-    let mut scale = LONGEST_SIDE / w.max(h) as f32;
+    let rail_w = panel_width(compact_rail);
+    let mut scale = if max_dim == 0 {
+        1.0
+    } else {
+        max_dim as f32 / w.max(h) as f32
+    };
     if let Some((screen_w, screen_h)) = screen {
         let slots = slot_count.max(1) as f32;
         let slot_w = screen_w / slots;
         let room_h = (screen_h - 80.0).max(240.0);
-        let room_w = (slot_w - PANEL_GAP - PANEL_WIDTH - 48.0).max(160.0);
-        if h as f32 * scale > room_h {
-            scale = room_h / h as f32;
-        }
-        if w as f32 * scale > room_w {
-            scale = room_w / w as f32;
+        let room_w = (slot_w - PANEL_GAP - rail_w - 48.0).max(160.0);
+        if max_dim == 0 {
+            scale = (room_h / h as f32).min(room_w / w as f32);
+        } else {
+            if h as f32 * scale > room_h {
+                scale = room_h / h as f32;
+            }
+            if w as f32 * scale > room_w {
+                scale = room_w / w as f32;
+            }
         }
     }
     Some((
@@ -1514,11 +2779,7 @@ fn compute_capture_window_size(
 
 /// Computes the logical `(x, y)` origin for a mirror window in `slot_index` of
 /// `slot_count` equal horizontal divisions of `screen`.
-///
-/// With 1 device, `slot 0` centres at 50%. With 2 devices (e.g. Android + iOS),
-/// `slot 0` centres at **25%** (middle of the left 50% half) and `slot 1`
-/// centres at **75%** (middle of the right 50% half), leaving comfortable room
-/// between them.
+#[cfg(test)]
 fn slot_pair_origin(
     slot_index: usize,
     slot_count: usize,
@@ -1526,11 +2787,22 @@ fn slot_pair_origin(
     video_h: f32,
     screen: (f32, f32),
 ) -> (f32, f32) {
-    use crate::chrome::{PANEL_GAP, PANEL_WIDTH};
+    slot_pair_origin_with(slot_index, slot_count, video_w, video_h, screen, false)
+}
+
+fn slot_pair_origin_with(
+    slot_index: usize,
+    slot_count: usize,
+    video_w: f32,
+    video_h: f32,
+    screen: (f32, f32),
+    compact_rail: bool,
+) -> (f32, f32) {
+    use crate::chrome::{panel_width, PANEL_GAP};
     let (screen_w, screen_h) = screen;
     let count = slot_count.max(1);
     let index = slot_index.min(count - 1);
-    let total_w = video_w + PANEL_GAP + PANEL_WIDTH;
+    let total_w = video_w + PANEL_GAP + panel_width(compact_rail);
     let center_x = screen_w * (index as f32 + 0.5) / count as f32;
     let max_x = (screen_w - total_w - 12.0).max(0.0);
     let x = (center_x - total_w / 2.0).clamp(12.0_f32.min(max_x), max_x);
@@ -1563,13 +2835,17 @@ fn size_window_to_capture_in_slot(
     slot_index: usize,
     slot_count: usize,
 ) {
-    let Some((video_w, video_h)) =
-        compute_capture_window_size(w, h, screen_size(mirror), slot_count)
-    else {
+    let settings = pantul_core::settings::load();
+    let Some((video_w, video_h)) = compute_capture_window_size_with(
+        w,
+        h,
+        screen_size(mirror),
+        slot_count,
+        settings.window_max_dim,
+        settings.compact_rail,
+    ) else {
         return;
     };
-    // The old aspect lock constrains set_size, so clear it before resizing
-    // (portrait -> landscape used to keep the portrait shape).
     lock_aspect_ratio(mirror, 0.0, 0.0);
     mirror
         .window()
@@ -1593,7 +2869,8 @@ fn layout_pair_in_slot(
     let Some(screen) = screen_size(mirror) else {
         return;
     };
-    let (x, y) = slot_pair_origin(slot_index, slot_count, video_w, video_h, screen);
+    let compact = panel.get_compact();
+    let (x, y) = slot_pair_origin_with(slot_index, slot_count, video_w, video_h, screen, compact);
     mirror
         .window()
         .set_position(slint::LogicalPosition::new(x, y));
@@ -1667,7 +2944,7 @@ fn place_panel(mirror: &MirrorWindow, panel: &ControlPanel) {
     }
     let scale = mirror.window().scale_factor();
     let gap = (crate::chrome::PANEL_GAP * scale).round() as i32;
-    let fallback_w = (crate::chrome::PANEL_WIDTH * scale).round() as u32;
+    let fallback_w = (crate::chrome::panel_width(panel.get_compact()) * scale).round() as u32;
     let panel_size = panel.window().size();
     let panel_w = panel_size.width.max(fallback_w) as i32;
     let panel_h = panel_size.height as i32;
@@ -1845,6 +3122,8 @@ fn set_rail_labels(panel: &ControlPanel) {
     panel.set_label_auto_shot(tr(Key::RailAutoShot).into());
     panel.set_label_clip(tr(Key::RailClipboard).into());
     panel.set_label_sound(tr(Key::RailSound).into());
+    panel.set_label_muted(tr(Key::RailMuted).into());
+    panel.set_label_notify(tr(Key::RailNotify).into());
     panel.set_label_vol_up(tr(Key::RailVolumeUp).into());
     panel.set_label_vol_down(tr(Key::RailVolumeDown).into());
     panel.set_label_power(tr(Key::RailPower).into());
@@ -1854,22 +3133,25 @@ fn set_rail_labels(panel: &ControlPanel) {
 }
 
 /// Creates the mirror + rail pair whose buttons act on `id` only.
-///
-/// The id is captured by the panel's callback, so a button can never reach
-/// another window's session — which is what a single "current mirror" did.
 fn open_mirror_window_bound(
     id: u64,
     label: &str,
     capabilities: Capabilities,
 ) -> Result<(MirrorWindow, ControlPanel), String> {
+    let settings = pantul_core::settings::load();
     let mirror = MirrorWindow::new().map_err(|e| format!("mirror window: {e}"))?;
     let panel = ControlPanel::new().map_err(|e| format!("control panel: {e}"))?;
+    mirror.set_pin_on_top(settings.mirror_always_on_top);
+    panel.global::<Theme>().set_mode(settings.theme_index());
     panel.set_device_control(capabilities.device_control);
     panel.set_ios(capabilities.ios);
     panel.set_capture(capabilities.capture);
     panel.set_record(capabilities.record);
     panel.set_clipboard(capabilities.clipboard);
-    panel.set_output_dir_set(pantul_core::settings::load().has_output_dir());
+    panel.set_output_dir_set(settings.has_output_dir());
+    panel.set_show_info(settings.show_rail_info);
+    panel.set_compact(settings.compact_rail);
+    panel.set_info_device(label.into());
     set_rail_labels(&panel);
     panel.on_toolbar_action(move |name| mirror_action(id, &name));
     panel
@@ -1946,9 +3228,12 @@ fn register_source_with_fullscreen(
     MIRRORS.lock().unwrap().push(active.clone());
     arrange_live_mirrors();
     watch_window_rail(window, panel, rail_shown, in_fullscreen);
-    // Verification hook: `PANTUL_AUTO_SHOT=1` turns the mode on as soon as a
-    // session starts, so it can be exercised without clicking.
-    if std::env::var("PANTUL_AUTO_SHOT").is_ok() {
+    // Verification hook (`PANTUL_AUTO_SHOT=1`) or user preference
+    // (`auto_shot_on_connect`) arms screen-change capture on start.
+    let settings = pantul_core::settings::load();
+    if std::env::var("PANTUL_AUTO_SHOT").is_ok()
+        || (settings.auto_shot_on_connect && settings.has_output_dir())
+    {
         toggle_auto_shot(&active);
     }
 }
@@ -2037,6 +3322,10 @@ fn dispatch_mirror_action(active: &ActiveMirror, name: &str) -> bool {
             session.lock().unwrap().rotate();
             return true;
         }
+        if name == "notify" {
+            session.lock().unwrap().expand_notifications();
+            return true;
+        }
     }
     // iOS navigation maps the three rail buttons onto CoreDevice HID gestures
     // and hardware button events (left-edge swipe for Back, Consumer Menu once
@@ -2095,7 +3384,7 @@ fn dispatch_mirror_action(active: &ActiveMirror, name: &str) -> bool {
         // Refusing silently would look broken; take the user to the one
         // place that fixes it.
         announce(active, tr(Key::StatusNeedOutputDir));
-        if let Some(launcher) = LAUNCHER.lock().unwrap().as_ref().and_then(|w| w.upgrade()) {
+        if let Some(launcher) = launcher_window() {
             crate::prefs::show(&launcher);
             let _ = launcher.show();
         }
@@ -2106,10 +3395,20 @@ fn dispatch_mirror_action(active: &ActiveMirror, name: &str) -> bool {
         "shot" => take_screenshot(active),
         "auto-shot" => toggle_auto_shot(active),
         "clip" => push_clipboard(active),
-        "sound" => log::info!("mirror: sound toggle lands with Phase 2 audio work"),
+        "sound" => toggle_sound(active),
         other => log::info!("mirror: unknown action {other}"),
     }
     true
+}
+
+fn toggle_sound(active: &ActiveMirror) {
+    let Some(android) = active.android() else {
+        return;
+    };
+    let next = android.lock().unwrap().toggle_muted();
+    if let (Some(muted), Some(panel)) = (next, active.panel.upgrade()) {
+        panel.set_muted(muted);
+    }
 }
 
 /// Maps a rail navigation button name to its iOS HID navigation action.
@@ -2260,9 +3559,10 @@ fn push_clipboard(active: &ActiveMirror) {
         return;
     }
     log::info!("clipboard: {} chars to device", text.chars().count());
+    let paste = pantul_core::settings::load().paste_on_push;
     match &active.source {
         MirrorSource::Android(session) => {
-            session.lock().unwrap().set_clipboard(&text, false);
+            session.lock().unwrap().set_clipboard(&text, paste);
             announce(active, tr(Key::StatusClipboardCopied));
         }
         MirrorSource::Ios { session, .. } => {
@@ -2473,14 +3773,17 @@ fn spawn_liveness_loop(
         if stopped2.load(Relaxed) {
             return;
         }
-        let (live, capture) = {
+        let (live, capture, codec) = {
             let guard = session.lock().unwrap();
-            (guard.is_live(), guard.capture_size())
+            (guard.is_live(), guard.capture_size(), guard.video_codec())
         };
         let Some(w) = window.upgrade() else { return };
-        // Device → desktop clipboard: the device pushes when it copies.
+        // Device → desktop clipboard: synced when enabled in Preferences.
         if let Some(text) = session.lock().unwrap().take_clipboard() {
-            if !text.is_empty() && pantul_clip::desktop_set_text(&text).is_ok() {
+            if !text.is_empty()
+                && pantul_core::settings::load().clipboard_autosync
+                && pantul_clip::desktop_set_text(&text).is_ok()
+            {
                 log::info!("clipboard: {} chars from device", text.chars().count());
             }
         }
@@ -2488,20 +3791,21 @@ fn spawn_liveness_loop(
             stopped2.store(true, Relaxed);
             stop_auto_shot(id);
             remove_mirror_by_session(&session);
-            // Another device may still be mirroring: only show the launcher
-            // when nothing is left.
             show_launcher_if_idle();
             w.hide().ok();
             if let Some(p) = panel.upgrade() {
                 p.hide().ok();
             }
         } else if let Some((cw, ch)) = capture {
-            // The first frame (and every rotation) sets the real picture
-            // size: keep the window's aspect in sync.
             if let Some(p) = panel.upgrade() {
                 if w.get_capture_width() != cw as i32 || w.get_capture_height() != ch as i32 {
                     w.set_capture_width(cw as i32);
                     w.set_capture_height(ch as i32);
+                    let codec_str = match codec {
+                        pantul_video::Codec::H265 => "H.265",
+                        pantul_video::Codec::H264 => "H.264",
+                    };
+                    p.set_info_stream(format!("{cw}×{ch} · {codec_str}").into());
                     size_mirror_to_capture(id, &w, &p, cw, ch);
                 }
             }
@@ -2566,6 +3870,7 @@ fn toggle_ios_auto_shot_inner(
         return;
     }
 
+    let poll_cfg = ios_poll_config_from_settings(&pantul_core::settings::load());
     let stop = Arc::new(AtomicBool::new(false));
     {
         let stop = stop.clone();
@@ -2578,7 +3883,7 @@ fn toggle_ios_auto_shot_inner(
                     udid,
                     stop,
                     worker_dir,
-                    pantul_ios::autoshot::PollConfig::default(),
+                    poll_cfg,
                     pantul_rec::frame_name,
                 );
                 log::info!("ios auto-shot: stopped after {written} file(s)");
@@ -2622,6 +3927,8 @@ fn show_launcher_if_idle() {
     let live = MIRRORS.lock().map(|m| m.len()).unwrap_or(0);
     if launcher_should_show(live) {
         show_launcher();
+    } else if let Some(ui) = launcher_window() {
+        refresh_launcher(&ui);
     }
 }
 
@@ -2630,6 +3937,703 @@ fn close_last(id: u64) {
     if let Some(active) = mirror_snapshot(id) {
         close_active(active);
     }
+}
+
+// ============================================================================
+// Advanced Launcher Actions: Presets, Quick Toggles, Sessions, Wireless,
+// Device Quick Actions, Nicknames, and System Diagnostics
+// ============================================================================
+
+fn selected_device_id(ui: &AppWindow) -> Option<String> {
+    let sel = ui.get_selected();
+    if sel < 0 {
+        return None;
+    }
+    let idx = sel as usize;
+    if ui.get_platform() == 0 {
+        DEVICES.lock().unwrap().get(idx).map(|d| d.serial.clone())
+    } else {
+        IOS_DEVICES.lock().unwrap().get(idx).map(|d| d.udid.clone())
+    }
+}
+
+fn focus_mirror_window(active: &ActiveMirror) {
+    if let Some(w) = active.window.upgrade() {
+        w.show().ok();
+        w.window().with_winit_window(|win| {
+            win.set_minimized(false);
+            win.focus_window();
+        });
+    }
+    if active.rail_shown.load(Relaxed) {
+        if let Some(p) = active.panel.upgrade() {
+            p.show().ok();
+        }
+    }
+    active.focus_stage();
+}
+
+fn focus_session_by_id(id: &str) -> bool {
+    let found = MIRRORS
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|m| m.device_serial().as_deref() == Some(id))
+        .cloned();
+    if let Some(active) = found {
+        focus_mirror_window(&active);
+        true
+    } else {
+        false
+    }
+}
+
+/// Switches the Launcher between `"simple"` and `"advanced"` mode live and
+/// persists the choice to `settings.json`.
+pub fn set_launcher_mode(ui: &AppWindow, mode: &str) {
+    let mut settings = pantul_core::settings::load();
+    settings.set_launcher_mode(mode);
+    if !pantul_core::settings::save(&settings) {
+        log::warn!("settings: failed to save launcher_mode");
+    }
+    apply_live_settings(ui, &settings);
+    crate::prefs::refresh_if_open(&settings);
+}
+
+/// Applies one of the Quick Stream Presets (`eco`, `balanced`, `sharp`, `native`)
+/// immediately and refreshes both the Launcher and Preferences (if open).
+pub fn select_stream_preset(ui: &AppWindow, preset: &str) {
+    let mut settings = pantul_core::settings::load();
+    settings.apply_stream_preset(preset);
+    if !pantul_core::settings::save(&settings) {
+        log::warn!("settings: failed to save stream preset");
+    }
+    apply_live_settings(ui, &settings);
+    crate::prefs::refresh_if_open(&settings);
+}
+
+/// Flips a Quick Options toggle (`audio`, `screen_off`, `stay_awake`,
+/// `show_touches`, `read_only`) and persists to `settings.json`.
+pub fn set_quick_toggle(ui: &AppWindow, key: &str, val: bool) {
+    let mut settings = pantul_core::settings::load();
+    if !apply_quick_toggle_key(&mut settings, key, val) {
+        return;
+    }
+    if !pantul_core::settings::save(&settings) {
+        log::warn!("settings: failed to save quick toggle {key}");
+    }
+    apply_live_settings(ui, &settings);
+    crate::prefs::refresh_if_open(&settings);
+}
+
+fn apply_quick_toggle_key(settings: &mut Settings, key: &str, val: bool) -> bool {
+    match key {
+        "audio" | "audio-enabled" => settings.audio_enabled = val,
+        "screen_off" | "turn-screen-off" => settings.turn_screen_off = val,
+        "stay_awake" | "stay-awake" => settings.stay_awake = val,
+        "show_touches" | "show-touches" => settings.show_touches = val,
+        "read_only" | "read-only" => settings.read_only = val,
+        _ => return false,
+    }
+    true
+}
+
+/// Re-renders the cached device list with the user's current search filter
+/// without blocking on ADB or `usbmuxd`.
+pub fn apply_device_filter(ui: &AppWindow) {
+    let settings = pantul_core::settings::load();
+    if ui.get_platform() == 0 {
+        render_android_devices(ui, &settings);
+    } else {
+        render_ios_devices(ui, &settings);
+    }
+}
+
+/// Pairs with an Android 11+ wireless debugging endpoint (`IP:Port` + 6-digit PIN)
+/// on a worker thread and attempts immediate connection via mDNS or direct port.
+pub fn pair_wifi_manual(ui: &AppWindow, raw_addr: &str, raw_pin: &str) {
+    let Some((host, port)) = pantul_android::wireless::parse_endpoint(raw_addr.trim()) else {
+        ui.set_status_is_hint(false);
+        ui.set_status_text(tr(Key::WifiInvalidAddress).into());
+        return;
+    };
+    let pin = raw_pin.trim().to_string();
+    if !pantul_android::wireless::valid_pair_code(&pin) {
+        ui.set_status_is_hint(false);
+        ui.set_status_text(tr(Key::WifiPairInvalidPin).into());
+        return;
+    }
+    let Some(data_dir) = pantul_core::settings::data_dir() else {
+        ui.set_status_is_hint(false);
+        ui.set_status_text("could not resolve the app data directory".into());
+        return;
+    };
+
+    ui.set_status_is_hint(false);
+    ui.set_status_text(format!("{}{host}:{port}…", tr(Key::WifiPairingWith)).into());
+
+    let ui_weak = ui.as_weak();
+    std::thread::Builder::new()
+        .name("wifi-pair".into())
+        .spawn(move || {
+            let client = AdbClient::default();
+            if let Ok(adb_bin) = pantul_android::adb::ensure_adb(&data_dir) {
+                if matches!(
+                    pantul_android::client::check_server(
+                        &client,
+                        pantul_android::client::SERVER_VERSION
+                    ),
+                    pantul_android::client::ServerStatus::NotRunning
+                ) {
+                    let _ = pantul_android::client::start_server(&adb_bin, client.addr.port());
+                }
+            }
+            let res =
+                pantul_android::autoconnect::pair_with_code(&client, &data_dir, &host, port, &pin);
+            if res.is_ok() {
+                if let Ok(svcs) = client.mdns_services() {
+                    if let Some(conn) = pantul_android::wireless::find_connect(&svcs, &host) {
+                        if matches!(
+                            client.connect_device(&conn.host, conn.port),
+                            Ok(pantul_android::wireless::Reply::Ok(_))
+                        ) {
+                            let mut rem = pantul_android::remember::load(&data_dir);
+                            rem.upsert(pantul_android::Endpoint::new(
+                                conn.host.clone(),
+                                conn.port,
+                                None,
+                            ));
+                            pantul_android::remember::save(&data_dir, &rem);
+                        }
+                    }
+                }
+            }
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(u) = ui_weak.upgrade() else { return };
+                match res {
+                    Ok(()) => {
+                        u.set_wifi_pair_pin("".into());
+                        u.set_wifi_pair_address("".into());
+                        u.set_wifi_pair_mode(false);
+                        refresh_launcher(&u);
+                        crate::prefs::refresh_if_open(&pantul_core::settings::load());
+                        u.set_status_is_hint(false);
+                        u.set_status_text(format!("{}{host}:{port}", tr(Key::WifiPairedOk)).into());
+                    }
+                    Err(e) => {
+                        u.set_status_is_hint(false);
+                        u.set_status_text(e.into());
+                    }
+                }
+            });
+        })
+        .ok();
+}
+
+/// Removes one saved Wi-Fi endpoint from `Remembered` and disconnects it in ADB.
+pub fn remove_remembered_endpoint(ui: &AppWindow, addr: &str) {
+    if let Some(dir) = pantul_core::settings::data_dir() {
+        let mut rem = pantul_android::remember::load(&dir);
+        rem.remove(addr);
+        pantul_android::remember::save(&dir, &rem);
+    }
+    let settings = pantul_core::settings::load();
+    sync_launcher_summary(ui, &settings);
+    crate::prefs::refresh_if_open(&settings);
+
+    if let Some((host, port)) = pantul_android::wireless::parse_endpoint(addr) {
+        let ui_weak = ui.as_weak();
+        std::thread::Builder::new()
+            .name("wifi-disconnect".into())
+            .spawn(move || {
+                let _ = AdbClient::default().disconnect_device(&host, port);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(u) = ui_weak.upgrade() {
+                        refresh_launcher(&u);
+                    }
+                });
+            })
+            .ok();
+    }
+}
+
+/// Switches the selected USB-attached device (Android or iOS) to wireless mode
+/// on a background worker thread:
+/// - **Android**: enables `adb tcpip 5555`, connects to `wlan0` IP, and saves to `Remembered`.
+/// - **iOS**: enables `EnableWifiConnections` & `EnableWifiDebugging` over a trusted USB Lockdown TLS session.
+pub fn switch_selected_usb_to_wifi(ui: &AppWindow) {
+    let Some(id) = selected_device_id(ui) else {
+        return;
+    };
+    if ui.get_platform() != 0 {
+        ui.set_status_is_hint(false);
+        ui.set_status_text(tr(Key::StatusIosUsbToWifiSwitching).into());
+        let ui_weak = ui.as_weak();
+        std::thread::Builder::new()
+            .name("ios-usb-to-wifi".into())
+            .spawn(move || {
+                let outcome = pantul_ios::enable_wifi_connections(&id);
+                if outcome.is_ok() {
+                    IOS_WIFI_ARMED
+                        .lock()
+                        .unwrap()
+                        .get_or_insert_with(HashSet::new)
+                        .insert(id.clone());
+                    if let Some(entry) = IOS_SPECS
+                        .lock()
+                        .unwrap()
+                        .as_mut()
+                        .and_then(|m| m.get_mut(&id))
+                    {
+                        entry.wifi_enabled = true;
+                    }
+                }
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(u) = ui_weak.upgrade() else { return };
+                    match outcome {
+                        Ok(newly_on) => {
+                            let msg = if newly_on {
+                                tr(Key::StatusIosAutoWifi).to_string()
+                            } else {
+                                tr(Key::StatusIosWifiAlreadyOn).to_string()
+                            };
+                            *LAST_IOS_WIFI_NOTICE.lock().unwrap() = Some(msg.clone());
+                            refresh_launcher(&u);
+                            u.set_status_is_hint(true);
+                            u.set_status_text(msg.into());
+                        }
+                        Err(e) => {
+                            u.set_status_is_hint(false);
+                            u.set_status_text(
+                                format!("{}{e}", tr(Key::StatusUsbToWifiFailed)).into(),
+                            );
+                        }
+                    }
+                });
+            })
+            .ok();
+        return;
+    }
+
+    let serial = id;
+    ui.set_status_is_hint(false);
+    ui.set_status_text(tr(Key::StatusUsbToWifiSwitching).into());
+
+    let ui_weak = ui.as_weak();
+    std::thread::Builder::new()
+        .name("usb-to-wifi".into())
+        .spawn(move || {
+            let client = AdbClient::default();
+            let outcome =
+                client.switch_usb_to_wifi(&pantul_android::client::Serial(serial.as_str()));
+            if let Ok((ref ip, port)) = outcome {
+                if let Some(dir) = pantul_core::settings::data_dir() {
+                    let mut rem = pantul_android::remember::load(&dir);
+                    rem.upsert(pantul_android::Endpoint::new(
+                        ip.clone(),
+                        port,
+                        Some(serial.clone()),
+                    ));
+                    pantul_android::remember::save(&dir, &rem);
+                }
+                let mut armed = ARMED.lock().unwrap();
+                if !armed.contains(&serial) {
+                    armed.push(serial.clone());
+                }
+            }
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(u) = ui_weak.upgrade() else { return };
+                match outcome {
+                    Ok((ip, port)) => {
+                        let addr = format!("{ip}:{port}");
+                        *LAST_ANDROID_WIFI_NOTICE.lock().unwrap() =
+                            Some(format!("{}{addr}", tr(Key::StatusUsbToWifiDone)));
+                        refresh_launcher(&u);
+                        if !has_live_sessions() && u.get_platform() == 0 {
+                            let pos = DEVICES
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .position(|d| d.serial == addr);
+                            if let Some(i) = pos {
+                                u.set_selected(i as i32);
+                                sync_selected_inspector(&u);
+                            }
+                        }
+                        crate::prefs::refresh_if_open(&pantul_core::settings::load());
+                    }
+                    Err(e) => {
+                        u.set_status_is_hint(false);
+                        u.set_status_text(format!("{}{e}", tr(Key::StatusUsbToWifiFailed)).into());
+                    }
+                }
+            });
+        })
+        .ok();
+}
+
+/// Captures a PNG screenshot directly from the selected device without opening
+/// a mirror window, saving it into the user's Capture folder.
+pub fn take_quick_screenshot(ui: &AppWindow) {
+    let Some(dir) = media_dir() else {
+        ui.set_status_is_hint(false);
+        ui.set_status_text(tr(Key::StatusNeedOutputDir).into());
+        crate::prefs::show_tab(ui, 2);
+        return;
+    };
+    let Some(id) = selected_device_id(ui) else {
+        return;
+    };
+    let is_ios = ui.get_platform() != 0;
+    ui.set_status_is_hint(true);
+    ui.set_status_text(tr(Key::StatusQuickShotTaking).into());
+
+    let ui_weak = ui.as_weak();
+    std::thread::Builder::new()
+        .name("quick-shot".into())
+        .spawn(move || {
+            let outcome: Result<PathBuf, String> = (|| {
+                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                let png = if is_ios {
+                    pantul_ios::pasteboard::screenshot_png(&id).map_err(|e| e.to_string())?
+                } else {
+                    AdbClient::default()
+                        .take_screenshot_png(&pantul_android::client::Serial(id.as_str()))
+                        .map_err(|e| e.to_string())?
+                };
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0);
+                let path = pantul_rec::default_png_name(&dir, now);
+                std::fs::write(&path, png).map_err(|e| e.to_string())?;
+                Ok(path)
+            })();
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(u) = ui_weak.upgrade() else { return };
+                match outcome {
+                    Ok(path) => {
+                        log::info!("quick-shot: saved {}", path.display());
+                        u.set_status_is_hint(false);
+                        u.set_status_text(
+                            format!("{}{}", tr(Key::StatusScreenshotSaved), file_label(&path))
+                                .into(),
+                        );
+                    }
+                    Err(e) => {
+                        log::warn!("quick-shot: {e}");
+                        u.set_status_is_hint(false);
+                        u.set_status_text(format!("{}{e}", tr(Key::StatusScreenshotFailed)).into());
+                    }
+                }
+            });
+        })
+        .ok();
+}
+
+/// Copies the selected device's identifier (`"id"`) or LAN IP (`"ip"`) to the
+/// desktop clipboard.
+pub fn copy_inspector_field(ui: &AppWindow, kind: &str) {
+    let val = match kind {
+        "id" => ui.get_inspector_raw_id().to_string(),
+        "ip" => ui.get_inspector_ip().to_string(),
+        _ => return,
+    };
+    copy_text_to_desktop(ui, &val);
+}
+
+/// Copies arbitrary text (e.g. Host LAN IP from Diagnostics) to the desktop clipboard.
+pub fn copy_text_to_desktop(ui: &AppWindow, text: &str) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed == "—" {
+        return;
+    }
+    match pantul_clip::desktop_set_text(trimmed) {
+        Ok(()) => {
+            ui.set_status_is_hint(true);
+            ui.set_status_text(format!("{}{trimmed}", tr(Key::CopiedToDesktop)).into());
+        }
+        Err(e) => {
+            ui.set_status_is_hint(false);
+            ui.set_status_text(format!("{}{e}", tr(Key::StatusClipboardFailed)).into());
+        }
+    }
+}
+
+/// Saves or clears a custom nickname for `id` (Android serial or iOS UDID).
+pub fn save_device_nickname(ui: &AppWindow, id: &str, alias: &str) {
+    if id.trim().is_empty() {
+        return;
+    }
+    let mut settings = pantul_core::settings::load();
+    settings.set_nickname(id, alias);
+    if !pantul_core::settings::save(&settings) {
+        log::warn!("settings: failed to save device nickname");
+    }
+    apply_device_filter(ui);
+    ui.set_status_is_hint(true);
+    ui.set_status_text(tr(Key::NicknameSaved).into());
+}
+
+/// Brings the selected device's live mirror window to the front, or brings all
+/// active mirror/AirPlay windows forward when the selected row is not live.
+pub fn focus_selected_session(ui: &AppWindow) {
+    if let Some(id) = selected_device_id(ui) {
+        if focus_session_by_id(&id) {
+            return;
+        }
+    }
+    let mirrors: Vec<ActiveMirror> = MIRRORS.lock().unwrap().clone();
+    for m in &mirrors {
+        focus_mirror_window(m);
+    }
+    if AIRPLAY_RUNNING.load(Relaxed) {
+        if let Some(ap) = AIRPLAY_WINDOW
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|w| w.upgrade())
+        {
+            ap.show().ok();
+            ap.window().with_winit_window(|win| {
+                win.set_minimized(false);
+                win.focus_window();
+            });
+        }
+        if let Some(p) = AIRPLAY_PANEL
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|w| w.upgrade())
+        {
+            p.show().ok();
+        }
+    }
+}
+
+/// Stops the active mirror session belonging to the currently selected device.
+pub fn stop_selected_session(ui: &AppWindow) {
+    let Some(id) = selected_device_id(ui) else {
+        return;
+    };
+    let found = MIRRORS
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|m| m.device_serial().as_deref() == Some(id.as_str()))
+        .cloned();
+    if let Some(active) = found {
+        close_active(active);
+        refresh_launcher(ui);
+    }
+}
+
+/// Starts mirror sessions for every ready, currently unmirrored device visible
+/// on the active platform tab.
+pub fn connect_all_ready(ui: &AppWindow) {
+    set_launcher(ui);
+    if ui.get_platform() == 0 {
+        let ready: Vec<AdbDevice> = DEVICES
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|d| d.state.is_authorized() && !is_device_live(&d.serial))
+            .cloned()
+            .collect();
+        for d in ready {
+            if let Err(e) = connect_android_device(ui, d) {
+                log::warn!("android: connect_all failed: {e}");
+                ui.set_status_is_hint(false);
+                ui.set_status_text(e.into());
+            }
+        }
+    } else {
+        let ready: Vec<pantul_ios::IosDevice> = IOS_DEVICES
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|d| !is_device_live(&d.udid))
+            .cloned()
+            .collect();
+        for d in ready {
+            if let Err(e) = connect_ios_device(ui, d) {
+                log::warn!("ios: connect_all failed: {e}");
+                ui.set_status_is_hint(false);
+                ui.set_status_text(e.into());
+            }
+        }
+    }
+}
+
+/// Stops all active Android, iOS, and AirPlay sessions at once.
+pub fn stop_all_sessions(ui: &AppWindow) {
+    let all: Vec<ActiveMirror> = MIRRORS.lock().unwrap().clone();
+    for m in all {
+        close_active(m);
+    }
+    if AIRPLAY_RUNNING.load(Relaxed) {
+        stop_airplay_auto_shot();
+        if let Some(stop) = AIRPLAY_STOP.lock().unwrap().take() {
+            stop.store(true, Relaxed);
+        }
+        AIRPLAY_RUNNING.store(false, Relaxed);
+        if let Some(w) = AIRPLAY_WINDOW
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|w| w.upgrade())
+        {
+            w.hide().ok();
+        }
+        if let Some(p) = AIRPLAY_PANEL
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|w| w.upgrade())
+        {
+            p.hide().ok();
+        }
+    }
+    refresh_launcher(ui);
+}
+
+/// Collects non-blocking ADB, Host LAN IP, and iOS/Xcode Cryptex1 DDI diagnostics
+/// on a worker thread and updates the System Diagnostics drawer.
+pub fn refresh_diagnostics(ui: &AppWindow) {
+    let cur_upd = ui.get_diag_update_status().to_string();
+    if cur_upd.is_empty() || cur_upd == "—" {
+        ui.set_diag_update_status(format!("v{}", env!("CARGO_PKG_VERSION")).into());
+    }
+    let ui_weak = ui.as_weak();
+    std::thread::Builder::new()
+        .name("diagnostics".into())
+        .spawn(move || {
+            let client = AdbClient::default();
+            let port = client.addr.port();
+            let bundled = pantul_core::settings::data_dir()
+                .map(|d| pantul_android::adb::adb_path(&d))
+                .filter(|p| p.is_file());
+            let source_tag = if bundled.is_some() {
+                "bundled"
+            } else if pantul_android::adb::detect_system_adb().is_some() {
+                "system"
+            } else {
+                "missing"
+            };
+            let adb_status = match pantul_android::client::check_server(
+                &client,
+                pantul_android::client::SERVER_VERSION,
+            ) {
+                pantul_android::client::ServerStatus::Compatible(v) => {
+                    format!("Ready · :{port} (v{v}, {source_tag})")
+                }
+                pantul_android::client::ServerStatus::NotRunning => {
+                    format!("Idle · :{port} ({source_tag})")
+                }
+                pantul_android::client::ServerStatus::Mismatch { found, expected } => {
+                    format!("Mismatch v{found} != v{expected}")
+                }
+                pantul_android::client::ServerStatus::Foreign(_) => {
+                    format!("Port :{port} busy")
+                }
+            };
+
+            let host_ip = pantul_android::wireless::host_lan_ip();
+            *CACHED_HOST_IP.lock().unwrap() = host_ip.clone();
+
+            let mux_up = pantul_ios::daemon_available();
+            let (ddi_short, ddi_display) = match pantul_ios::ddi::find_restore_dir() {
+                Some(dir) => {
+                    let build = pantul_ios::ddi::local_ddi_build(&dir);
+                    if pantul_ios::ddi::has_cryptex_identity(&dir) {
+                        let tag = match build {
+                            Some(b) => format!("Cryptex1 ({b})"),
+                            None => "Cryptex1".into(),
+                        };
+                        (Some(tag.clone()), tag)
+                    } else {
+                        (Some("Legacy PDI".into()), "Legacy PDI".into())
+                    }
+                }
+                None => (None, tr(Key::DiagDdiMissing).to_string()),
+            };
+            *CACHED_DDI_TAG.lock().unwrap() = ddi_short;
+            let ios_diag = format!(
+                "usbmuxd {} · {}",
+                if mux_up { "Ready" } else { "Offline" },
+                ddi_display
+            );
+
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(u) = ui_weak.upgrade() else { return };
+                u.set_diag_adb(adb_status.into());
+                u.set_diag_host_ip(
+                    host_ip
+                        .unwrap_or_else(|| tr(Key::DiagNoLanIp).to_string())
+                        .into(),
+                );
+                u.set_diag_ios_ddi(ios_diag.into());
+                sync_selected_inspector(&u);
+            });
+        })
+        .ok();
+}
+
+/// Checks the GitHub release feed (or `PANTUL_UPDATE_FEED`) asynchronously and
+/// reports the result in the System Diagnostics drawer.
+pub fn check_updates_async(ui: &AppWindow) {
+    if ui.get_checking_updates() {
+        return;
+    }
+    ui.set_checking_updates(true);
+    ui.set_diag_update_status(tr(Key::DiagCheckingUpdates).into());
+
+    let feed = std::env::var("PANTUL_UPDATE_FEED").unwrap_or_else(|_| {
+        "https://api.github.com/repos/rsmnarts/pantul/releases/latest".to_string()
+    });
+    let ui_weak = ui.as_weak();
+    std::thread::Builder::new()
+        .name("update-check".into())
+        .spawn(move || {
+            let outcome = pantul_core::update::check(&feed, env!("CARGO_PKG_VERSION"));
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(u) = ui_weak.upgrade() else { return };
+                u.set_checking_updates(false);
+                match outcome {
+                    Ok(Some(release)) => {
+                        log::info!(
+                            "update: {} is available ({}, sha256 {})",
+                            release.version,
+                            release.asset_url,
+                            release.sha256
+                        );
+                        let msg = format!("{}{}", tr(Key::DiagUpdateAvailable), release.version);
+                        u.set_diag_update_status(msg.clone().into());
+                        u.set_status_is_hint(true);
+                        u.set_status_text(msg.into());
+                    }
+                    Ok(None) => {
+                        log::info!("update: this build is current");
+                        u.set_diag_update_status(
+                            format!("v{} · {}", env!("CARGO_PKG_VERSION"), tr(Key::DiagUpToDate))
+                                .into(),
+                        );
+                    }
+                    Err(e) => {
+                        log::warn!("update: {e}");
+                        u.set_diag_update_status(
+                            format!(
+                                "v{} · {}",
+                                env!("CARGO_PKG_VERSION"),
+                                tr(Key::DiagUpdateFailed)
+                            )
+                            .into(),
+                        );
+                    }
+                }
+            });
+        })
+        .ok();
 }
 
 #[cfg(test)]
@@ -2842,5 +4846,133 @@ mod rail_tests {
         assert!(launcher_close_hides_only(true, false));
         assert!(launcher_close_hides_only(false, true));
         assert!(!launcher_close_hides_only(false, false));
+    }
+
+    #[test]
+    fn custom_device_nicknames_format_and_match_search_filter() {
+        let mut settings = Settings::default();
+        settings.set_nickname("R5CX123", "QA Pixel");
+        settings.set_nickname("00008130-ABCD", "Demo iPhone");
+
+        let d = AdbDevice {
+            serial: "R5CX123".into(),
+            state: DeviceState::Device,
+            connection: pantul_android::devices::Connection::Usb,
+            model: Some("Pixel_9".into()),
+            product: Some("tokay".into()),
+            device_code: Some("tokay".into()),
+            transport_id: Some(2),
+        };
+        let specs = DeviceSpecs {
+            manufacturer: Some("Google".into()),
+            android_version: Some("15".into()),
+            sdk_int: Some("35".into()),
+            screen_size: Some("1080x2424".into()),
+            battery_percent: Some(88),
+            battery_charging: Some(true),
+            wifi_ip: Some("192.168.1.44".into()),
+            abi: Some("arm64-v8a".into()),
+            density_dpi: Some(420),
+        };
+
+        assert_eq!(
+            format_android_display_name(&d, Some(&specs), &settings),
+            "QA Pixel (Google Pixel 9)"
+        );
+        let sub = format_android_subtitle(&d, Some(&specs), true);
+        assert!(
+            sub.contains("Batt 88% · Charging"),
+            "charging tag missing: {sub}"
+        );
+        assert!(
+            sub.contains("1080×2424"),
+            "pretty resolution missing: {sub}"
+        );
+        assert!(
+            sub.contains("Wi-Fi 192.168.1.44"),
+            "wlan0 IP missing: {sub}"
+        );
+        let simple_sub = format_android_subtitle(&d, Some(&specs), false);
+        assert!(
+            !simple_sub.contains("SDK 35") && !simple_sub.contains("1080×2424"),
+            "simple subtitle must omit developer jargon: {simple_sub}"
+        );
+        assert!(
+            simple_sub.contains("Android 15") && simple_sub.contains("Wi-Fi Ready"),
+            "simple subtitle must stay friendly: {simple_sub}"
+        );
+        assert!(apply_quick_toggle_key(
+            &mut settings,
+            "audio-enabled",
+            false
+        ));
+        assert!(!settings.audio_enabled);
+        assert!(apply_quick_toggle_key(
+            &mut settings,
+            "turn-screen-off",
+            true
+        ));
+        assert!(settings.turn_screen_off);
+        assert!(android_matches_filter(
+            &d,
+            Some(&specs),
+            &settings,
+            "qa pixel"
+        ));
+        assert!(android_matches_filter(
+            &d,
+            Some(&specs),
+            &settings,
+            "192.168.1.44"
+        ));
+        assert!(!android_matches_filter(
+            &d,
+            Some(&specs),
+            &settings,
+            "galaxy"
+        ));
+
+        let ios = pantul_ios::IosDevice {
+            udid: "00008130-ABCD".into(),
+            name: Some("Rudi iPhone".into()),
+            model: Some("iPhone16,2".into()),
+            ios: Some("18.4".into()),
+            usb: true,
+            wireless: true,
+            network_ip: Some("192.168.1.90".into()),
+            paired: true,
+            wifi_enabled: true,
+        };
+        assert_eq!(
+            format_ios_display_name(&ios, &settings),
+            "Demo iPhone (Rudi iPhone)"
+        );
+        assert!(ios_matches_filter(&ios, &settings, "demo iphone"));
+        assert!(ios_matches_filter(&ios, &settings, "wi-fi"));
+        assert!(ios_matches_filter(&ios, &settings, "192.168.1.90"));
+        assert!(!ios_matches_filter(&ios, &settings, "ipad"));
+
+        let wifi_peer = AdbDevice {
+            serial: "192.168.1.44:5555".into(),
+            state: DeviceState::Device,
+            connection: pantul_android::devices::Connection::WifiTcp {
+                host: "192.168.1.44".into(),
+                port: 5555,
+            },
+            model: Some("Pixel_9".into()),
+            product: None,
+            device_code: None,
+            transport_id: Some(3),
+        };
+        assert!(is_usb_android_linked_on_wifi(
+            &d,
+            &[d.clone(), wifi_peer],
+            Some(&specs)
+        ));
+        assert!(!is_usb_android_linked_on_wifi(
+            &d,
+            std::slice::from_ref(&d),
+            Some(&specs)
+        ));
     }
 }

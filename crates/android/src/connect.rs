@@ -97,12 +97,34 @@ pub fn plan(devices: &[AdbDevice], remembered: &Remembered, mdns: &[MdnsService]
     }
 }
 
-/// The USB device that should be switched to wireless, if any.
+/// Authorized USB devices that are candidates for automatic Wi-Fi arming.
 ///
-/// Only when the phone is authorized over USB and no wireless device is
-/// present: this is the one-time step that makes every later run cable-free.
-/// Doing it on every refresh would restart `adbd` needlessly, so the caller
-/// must remember that it already happened for that serial.
+/// Skips any USB serial already represented via Android 11+ wireless TLS mDNS
+/// (`adb-<serial>-*._adb-tls-connect._tcp`), already armed during this USB
+/// attachment, or currently streaming an active USB mirror (`busy`).
+pub fn usb_wireless_candidates(
+    devices: &[AdbDevice],
+    armed: &[String],
+    busy: &[String],
+) -> Vec<AdbDevice> {
+    devices
+        .iter()
+        .filter(|d| d.state.is_authorized() && matches!(d.connection, Connection::Usb))
+        .filter(|d| !armed.contains(&d.serial) && !busy.contains(&d.serial))
+        .filter(|usb| {
+            !devices.iter().any(|w| {
+                w.state.is_authorized()
+                    && matches!(
+                        &w.connection,
+                        Connection::WifiTls { serialno: Some(sn) } if sn == &usb.serial
+                    )
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+/// First USB candidate when no wireless device is present yet (legacy helper).
 pub fn should_arm_wireless(devices: &[AdbDevice]) -> Option<String> {
     let has_wireless = devices
         .iter()
@@ -110,10 +132,10 @@ pub fn should_arm_wireless(devices: &[AdbDevice]) -> Option<String> {
     if has_wireless {
         return None;
     }
-    devices
-        .iter()
-        .find(|d| d.state.is_authorized() && matches!(d.connection, Connection::Usb))
-        .map(|d| d.serial.clone())
+    usb_wireless_candidates(devices, &[], &[])
+        .into_iter()
+        .next()
+        .map(|d| d.serial)
 }
 
 #[cfg(test)]
@@ -126,6 +148,8 @@ mod tests {
             state,
             connection,
             model: Some("POCO".into()),
+            product: None,
+            device_code: None,
             transport_id: None,
         }
     }

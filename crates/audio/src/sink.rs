@@ -13,6 +13,12 @@ pub trait AudioSink: Send {
     fn run(self: Box<Self>);
     /// Signals the sink to end; a thread parked in [`run`] returns.
     fn halt(&mut self);
+    /// Mutes or unmutes output playback without tearing down the device stream.
+    fn set_muted(&self, _muted: bool) {}
+    /// True while audio playback is muted.
+    fn is_muted(&self) -> bool {
+        false
+    }
 }
 
 /// Builds the platform sink.

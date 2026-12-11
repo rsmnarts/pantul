@@ -1,88 +1,57 @@
-# Menu bar and Preferences
+# Menu bar, Launcher Inspector, and Preferences
 
-## It was invisible for a while
+## Native Menu Bar + In-Window Quick Actions
 
-The menu was built and "installed", and the log said so — yet nothing appeared.
-Two things were wrong, and both were only found by asking the application
-instead of trusting our own log:
+Pantul exposes core actions in both the native OS menu bar (`muda`) and directly inside the Launcher header so they remain one click away on every desktop environment:
 
-1. **Installing before the event loop ran was undone.** The toolkit replaces the
-   main menu during startup, so `NSApp.mainMenu` ended up holding a single
-   "App" item. Fixed by installing again once the loop is running.
-   Measured: `NSApp holds ["App"]` before, `["Pantul", "Device"]` after.
-2. **One flat menu is not a menu bar.** All items sat in one submenu titled
-   "App". It is now two, following the platform's habit: the application menu
-   (Preferences, Quit) under the app name at the far left, and a "Device" menu
-   (Open folder, Refresh, AirPlay).
+| Item | Shortcut / Trigger | What it does |
+|---|---|---|
+| Preferences | `Cmd/Ctrl + ,` or Header Gear / Footer button | Opens the 4-tab Preferences window |
+| Open folder | Menu bar or Header Folder / Summary chip | Opens the capture folder in the file manager (or jumps to the Capture tab if unset) |
+| Refresh | Menu bar or Footer button | Reloads the active platform's device list immediately |
+| AirPlay | Menu bar or iOS tab pill | Starts the AirPlay receiver under the configured receiver name |
+| + Wi-Fi IP / Pair + PIN | Android tab pill | Opens the collapsible wireless drawer for direct `IP:Port` connect, manual Android 11+ `IP:Port` + 6-digit PIN pairing, and saved endpoint management (`×` remove & disconnect) |
+| Options | Platform bar pill | Toggles the inline Quick Options drawer (Stream Presets + `Audio`, `Screen Off`, `Stay Awake`, `Touches`, `Read-Only` toggles) |
+| Diagnostics | Header button | Toggles the System & Network Diagnostics drawer (ADB runtime, Host LAN IP with one-click copy, `usbmuxd` & Xcode Cryptex1 DDI status, and `Check Updates`) |
+| Quit Pantul | Menu bar / Tray | Exits the application |
 
-The check itself is `menubar::installed_titles()`, which reads
-`NSApp.mainMenu` back and logs the result. A log that says "installed 3 items"
-only ever proved that an object was built.
+## Dual-Mode Launcher (`Simple` & `Advanced`) & Control Rail
 
-## The menu bar is native
+- **One-Click Mode Switcher (`Simple` vs `Advanced`)**:
+  - **Simple Mode (`"simple"`, default)**: Keeps the launcher compact (~490 px) and free of technical jargon for everyday users — showing clean platform tabs, friendly device cards (`Android 16 · Batt 27% · Wi-Fi Ready`), automatic USB → Wi-Fi background pairing, AirPlay, and a primary `Connect` button.
+  - **Advanced Mode (`"advanced"`)**: Unlocks the full 600 px workbench — Summary Strip, Quick Options Drawer, System Diagnostics Drawer, manual `IP:Port` + PIN pairing, Search/Filter bar, 2×2 Device Inspector (`ABI`, `DPI`, `SDK`, `transport_id`, `IP`), Nickname editor, and multi-device controls.
+- **Summary Strip & Active Sessions Pill**: Displays active session count (clickable to focus open mirror windows), live ADB / `usbmuxd` daemon status, active stream profile (`1080p · 8M · 60fps · H.264 · Audio` plus active `Read-Only` / `Screen Off` tags), and capture folder status. Clicking a summary chip opens the corresponding Preferences tab.
+- **Quick Options Drawer**: One-click stream presets (`Eco 720p`, `Balanced 1080p`, `Sharp 1440p`, `Native`, or `Custom`) and quick device behavior toggles synchronized live with `settings.json` and Preferences.
+- **Multi-Device Controls & Instant Search**: Shows a `● Live` badge on actively mirrored devices, context-aware `Focus` / `Stop` controls per device, `Connect All` / `Stop All` footer actions when multiple devices or sessions are present, and an instant filter bar when 4+ devices are attached.
+- **Two-Line Device Cards, Nicknames & Quick Actions**: Shows custom per-device nickname (`device_nicknames`), manufacturer/model, CPU ABI, transport badge (`USB`, `Wi-Fi · IP:Port`, `Wi-Fi TLS`, `Emulator`), Android/iOS version, screen resolution + DPI, battery `%` + charging `⚡`, `wlan0` LAN IP, Xcode Cryptex1 DDI status, capability badges (`Video`, `Audio`, `Input`, `MP4 Rec`, `Clipboard`, `Auto-Shot`), and one-click actions (`Nickname`, `USB → Wi-Fi`, `Quick Shot`, `Copy ID`, `Copy IP`).
+- **Floating Control Rail**: Supports an optional live telemetry header (device name, live stream dimensions, codec, `● REC` / `● AUTO` state), audio mute/unmute toggle, Android notification shade pull-down, and an optional compact icon-only mode.
 
-Not a row of buttons inside the window. On macOS it is the bar at the top of the
-screen; on Windows it is the native menu inside the title bar, beside the close
-button. Slint has no menu bar, so this drives the platform's own through `muda`
-— the crate `tray-icon` already depends on, so nothing new is downloaded.
+## 4-Tab Preferences (`settings.json`)
 
-| Item | What it does |
-|---|---|
-| Preferences | Output folder, and the place future settings go |
-| Open folder | Opens the capture folder in the file manager (greyed out until one is chosen) |
-| Refresh | Reload the device list now |
-| AirPlay | Start the receiver (added to the menu while the iPhone tab is active) |
-| Quit Pantul | Standard quit item; macOS has no other way out |
+All settings are persisted to `settings.json` in the user's local data directory (`pantul_core::settings`) and backward-compatible via `#[serde(default)]`:
 
-Design notes that came out of building it:
+1. **General (`Umum`)**
+   - **Launcher Interface Mode**: `Simple (Easy)` (`"simple"`) or `Advanced (Full)` (`"advanced"`), synchronized live with the header mode pill.
+   - **Interface Language**: `English` (`en`) and `Bahasa Indonesia` (`id`), applied live across all open windows and the native menu bar without restarting.
+   - **Color Theme**: `Obsidian Dark`, `Midnight Slate`, and `Crisp Light`, driven by the global `Theme` palette (`apps/desktop/ui/app.slint`) aligned with `BRAND.md`.
+   - **Default Launcher Tab**: `Android`, `iPhone / iPad`, or `Remember Last` (`default_platform`, `last_platform`).
+   - **Default Mirror Window Size**: `Compact (560 px)`, `Balanced (720 px)`, `Large (900 px)`, or `Fit Monitor`.
+   - **Window, Rail & Startup Toggles**: `Keep mirror windows always on top`, `Hide launcher when mirroring starts`, `Show live telemetry on control rail`, `Compact control rail (icons only)`, and `Check for updates automatically on startup`.
 
-- **`muda::Menu` is not `Send` and must be created on the main thread.** The menu
-  is installed once at startup on the UI thread and kept for the process
-  lifetime; menu *events* arrive on their own thread and are handed back to the
-  UI thread with `slint::invoke_from_event_loop`.
-- **"Open folder" is greyed out, never removed.** A menu that changes shape is
-  harder to learn than one where an item is disabled.
-- **Tests cannot build a `muda::Menu` off the main thread**, so the tests assert
-  the id table instead of the native object.
+2. **Stream (`Stream`)**
+   - **Maximum Video Resolution**: `720p`, `1080p` (default), `1440p`, or `Native`.
+   - **Video Bitrate**: `4 Mbps`, `8 Mbps` (default), `16 Mbps`, or `24 Mbps`.
+   - **Frame Rate Limit**: `30 fps`, `60 fps` (default), `90 fps`, `120 fps`, or `Max`.
+   - **Android Video Codec**: `H.264` (default, supports lossless MP4 remux recording) or `H.265 (HEVC)`.
+   - **Audio**: `Forward device audio` and `Start sessions muted`.
+   - **Android Device Behavior (`scrcpy`)**: `Keep device awake while plugged in` (`stay_awake`), `Turn physical device screen off on mirror` (`turn_screen_off` via `TYPE_SET_DISPLAY_POWER`), `Show physical touch indicators on device` (`show_touches`), `View-only mode (disable touch & keyboard input)` (`read_only` / `control=false`), and `Lock / turn off device screen when closing mirror` (`power_off_on_close`).
+   - **AirPlay Receiver Name**: Custom name advertised in iPhone Control Center → Screen Mirroring.
 
-## Preferences
+3. **Capture (`Tangkapan`)**
+   - **Capture & Recording Folder**: Validated to be absolute, creatable, and writable via a probe file before saving.
+   - **Auto-Screenshot Tuning**: Sensitivity (`High`, `Balanced`, `Low`), minimum cooldown (`0.5 s` – `5.0 s`), animation settle wait (`250 ms` – `800 ms`), and `Start Auto-Shot automatically on connect`.
 
-Currently one setting, because it is the one that gates everything else:
-
-- **Screenshot folder** — where recordings, manual screenshots and
-  auto-screenshots are written.
-
-Choosing a folder runs three checks before it is accepted:
-
-1. the path is absolute (a relative path would land somewhere the user cannot
-   find),
-2. the directory can be created,
-3. a probe file can actually be written into it — permissions can deny a
-   directory that exists perfectly well.
-
-Only then is it saved to `settings.json`. A failure is reported in the window
-rather than silently ignored.
-
-## Why capture needs a folder
-
-There used to be a fallback to the app's data directory. That is invisible in a
-file manager, so files effectively vanished. Now:
-
-- the rail's capture buttons are dimmed while no folder is set,
-- pressing one opens Preferences and says why,
-- the crate functions refuse rather than writing somewhere unexpected.
-
-## Status messages are never hidden
-
-The launcher shows the status text inside the device list only when the list is
-empty. That meant a real error — "no phone found", a failed ADB server — sat
-behind a populated list and was never seen.
-
-Rust now sets `status-is-hint`: true only for the ordinary "pick a device" line.
-Anything else is drawn on top of the list, so a failure is always visible. Every
-error path sets it, including the iOS one.
-
-## Not implemented
-
-- Language and theme are stored in settings but have no UI yet.
-- No keyboard shortcuts for the menu items.
+4. **Connection (`Koneksi`)**
+   - **Wireless & Clipboard**: `Auto-reconnect & switch USB to Wi-Fi` (proactively arms Android USB devices onto Wi-Fi `:5555` / mDNS TLS without disrupting active mirrors, and automatically enables iOS `EnableWifiConnections` & `EnableWifiDebugging` over a trusted USB Lockdown TLS session), `Sync device clipboard to desktop automatically`, and `Paste immediately when pushing clipboard`.
+   - **Saved Wi-Fi & App Data**: Displays remembered wireless endpoints (`remembered-devices.json`) with a one-click clear button, plus direct access to the application data & logs directory.
+   - **Reset Defaults**: Restores default preferences while preserving the chosen capture folder.

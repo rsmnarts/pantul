@@ -67,6 +67,27 @@ impl Connection {
     pub fn is_wireless(&self) -> bool {
         matches!(self, Self::WifiTcp { .. } | Self::WifiTls { .. })
     }
+
+    /// Short human-readable badge describing how the device is attached.
+    pub fn badge(&self) -> String {
+        match self {
+            Self::Usb => "USB".into(),
+            Self::WifiTcp { host, port } => format!("Wi-Fi · {host}:{port}"),
+            Self::WifiTls { .. } => "Wi-Fi TLS".into(),
+            Self::Emulator => "Emulator".into(),
+            Self::Unknown => "Unknown".into(),
+        }
+    }
+
+    /// Transport kind token for UI icons (`"usb"`, `"wifi"`, `"emulator"`).
+    pub fn kind_tag(&self) -> &'static str {
+        match self {
+            Self::Usb => "usb",
+            Self::WifiTcp { .. } | Self::WifiTls { .. } => "wifi",
+            Self::Emulator => "emulator",
+            Self::Unknown => "usb",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,7 +99,126 @@ pub struct AdbDevice {
     pub connection: Connection,
     /// `model:` token (spaces replaced by `_` by ADB). Only present when authorized.
     pub model: Option<String>,
+    /// `product:` token from `adb devices -l` (when authorized).
+    pub product: Option<String>,
+    /// `device:` hardware codename token from `adb devices -l` (when authorized).
+    pub device_code: Option<String>,
     pub transport_id: Option<u64>,
+}
+
+/// Richer hardware & OS metadata queried asynchronously once a device is authorized.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeviceSpecs {
+    pub manufacturer: Option<String>,
+    pub android_version: Option<String>,
+    pub sdk_int: Option<String>,
+    pub screen_size: Option<String>,
+    pub battery_percent: Option<u8>,
+    pub battery_charging: Option<bool>,
+    pub wifi_ip: Option<String>,
+    pub abi: Option<String>,
+    pub density_dpi: Option<u32>,
+}
+
+/// Parses the combined shell output produced by [`query_specs`].
+pub fn parse_specs_output(raw: &str) -> DeviceSpecs {
+    let mut specs = DeviceSpecs::default();
+    let mut charging_seen = false;
+    let mut charging_val = false;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(v) = trimmed.strip_prefix("MFG=") {
+            let v = v.trim();
+            if !v.is_empty() {
+                specs.manufacturer = Some(v.to_string());
+            }
+        } else if let Some(v) = trimmed.strip_prefix("REL=") {
+            let v = v.trim();
+            if !v.is_empty() {
+                specs.android_version = Some(v.to_string());
+            }
+        } else if let Some(v) = trimmed.strip_prefix("SDK=") {
+            let v = v.trim();
+            if !v.is_empty() {
+                specs.sdk_int = Some(v.to_string());
+            }
+        } else if let Some(v) = trimmed.strip_prefix("ABI=") {
+            let v = v.trim();
+            if !v.is_empty() {
+                specs.abi = Some(v.to_string());
+            }
+        } else if let Some(v) = trimmed
+            .strip_prefix("Override size:")
+            .or_else(|| trimmed.strip_prefix("Physical size:"))
+        {
+            let v = v.trim();
+            if !v.is_empty() {
+                specs.screen_size = Some(v.replace('x', "×"));
+            }
+        } else if let Some(v) = trimmed
+            .strip_prefix("Override density:")
+            .or_else(|| trimmed.strip_prefix("Physical density:"))
+        {
+            if let Ok(dpi) = v.trim().parse::<u32>() {
+                if dpi > 0 {
+                    specs.density_dpi = Some(dpi);
+                }
+            }
+        } else if let Some(v) = trimmed.strip_prefix("level:") {
+            if let Ok(pct) = v.trim().parse::<u8>() {
+                if pct <= 100 {
+                    specs.battery_percent = Some(pct);
+                }
+            }
+        } else if let Some(v) = trimmed
+            .strip_prefix("AC powered:")
+            .or_else(|| trimmed.strip_prefix("USB powered:"))
+            .or_else(|| trimmed.strip_prefix("Wireless powered:"))
+            .or_else(|| trimmed.strip_prefix("Dock powered:"))
+        {
+            charging_seen = true;
+            if v.trim().eq_ignore_ascii_case("true") {
+                charging_val = true;
+            }
+        } else if let Some(v) = trimmed.strip_prefix("status:") {
+            // BatteryManager.BATTERY_STATUS_CHARGING = 2, FULL = 5
+            if let Ok(code) = v.trim().parse::<u8>() {
+                charging_seen = true;
+                if code == 2 {
+                    charging_val = true;
+                }
+            }
+        }
+    }
+    if charging_seen {
+        specs.battery_charging = Some(charging_val);
+    }
+    specs.wifi_ip = crate::wireless::wlan_ip(raw);
+    specs
+}
+
+/// Queries OS version, manufacturer, ABI, screen dimensions/density, battery,
+/// and Wi-Fi IP in one lightweight read-only `adb shell` round-trip.
+pub fn query_specs(client: &crate::client::AdbClient, serial: &str) -> Option<DeviceSpecs> {
+    let cmd = "echo MFG=$(getprop ro.product.manufacturer); \
+               echo REL=$(getprop ro.build.version.release); \
+               echo SDK=$(getprop ro.build.version.sdk); \
+               echo ABI=$(getprop ro.product.cpu.abi); \
+               wm size 2>/dev/null; \
+               wm density 2>/dev/null; \
+               dumpsys battery 2>/dev/null; \
+               ip -f inet addr show wlan0 2>/dev/null";
+    let bytes = client
+        .shell(&crate::client::Serial(serial), cmd, 24 * 1024)
+        .ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let specs = parse_specs_output(&text);
+    (specs.manufacturer.is_some()
+        || specs.android_version.is_some()
+        || specs.screen_size.is_some()
+        || specs.battery_percent.is_some()
+        || specs.wifi_ip.is_some())
+    .then_some(specs)
 }
 
 pub fn connection_for(serial: &str) -> Connection {
@@ -142,11 +282,21 @@ pub fn parse_line(line: &str) -> Option<AdbDevice> {
         .get("model")
         .map(|v| v.to_string())
         .filter(|v| !v.is_empty());
+    let product = kv
+        .get("product")
+        .map(|v| v.to_string())
+        .filter(|v| !v.is_empty());
+    let device_code = kv
+        .get("device")
+        .map(|v| v.to_string())
+        .filter(|v| !v.is_empty());
     Some(AdbDevice {
         serial: serial.to_string(),
         connection: connection_for(serial),
         state,
         model,
+        product,
+        device_code,
         transport_id: kv.get("transport_id").and_then(|v| v.parse().ok()),
     })
 }
@@ -176,6 +326,8 @@ mod tests {
         assert_eq!(d.len(), 7);
         assert_eq!(d[0].state, DeviceState::Device);
         assert_eq!(d[0].model.as_deref(), Some("SM_A576B"));
+        assert_eq!(d[0].product.as_deref(), Some("a57xnseea"));
+        assert_eq!(d[0].device_code.as_deref(), Some("a57x"));
         assert_eq!(d[0].transport_id, Some(3));
         assert_eq!(d[0].connection, Connection::Usb);
         assert_eq!(d[1].state, DeviceState::Unauthorized);
@@ -185,6 +337,21 @@ mod tests {
         assert_eq!(d[5].state, DeviceState::NoPermissions);
         assert_eq!(d[6].state, DeviceState::NotAndroidSystem("recovery".into()));
         assert!(!d[6].state.is_authorized());
+    }
+
+    #[test]
+    fn parses_device_specs_output() {
+        let sample = "MFG=Xiaomi\nREL=15\nSDK=35\nABI=arm64-v8a\nPhysical size: 1080x2400\nPhysical density: 420\n  USB powered: true\n  level: 84\n    inet 192.168.1.24/24 brd 192.168.1.255 scope global wlan0\n";
+        let specs = parse_specs_output(sample);
+        assert_eq!(specs.manufacturer.as_deref(), Some("Xiaomi"));
+        assert_eq!(specs.android_version.as_deref(), Some("15"));
+        assert_eq!(specs.sdk_int.as_deref(), Some("35"));
+        assert_eq!(specs.abi.as_deref(), Some("arm64-v8a"));
+        assert_eq!(specs.screen_size.as_deref(), Some("1080×2400"));
+        assert_eq!(specs.density_dpi, Some(420));
+        assert_eq!(specs.battery_percent, Some(84));
+        assert_eq!(specs.battery_charging, Some(true));
+        assert_eq!(specs.wifi_ip.as_deref(), Some("192.168.1.24"));
     }
 
     #[test]

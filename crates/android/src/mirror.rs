@@ -202,6 +202,14 @@ pub struct Options {
     pub audio: bool,
     /// Control socket (touch, keys, scroll from the PC).
     pub control: bool,
+    /// Keep Android device awake while plugged in.
+    pub stay_awake: bool,
+    /// Turn off physical phone display once the control socket opens.
+    pub turn_screen_off: bool,
+    /// Show visual touch taps on the Android display.
+    pub show_touches: bool,
+    /// Turn off / lock device screen when mirror closes.
+    pub power_off_on_close: bool,
 }
 
 impl Default for Options {
@@ -213,6 +221,10 @@ impl Default for Options {
             codec: "h264",
             audio: true,
             control: true,
+            stay_awake: false,
+            turn_screen_off: false,
+            show_touches: false,
+            power_off_on_close: false,
         }
     }
 }
@@ -231,11 +243,20 @@ pub fn server_command(scid: u32, tunnel_forward: bool, o: &Options) -> String {
     });
     // No automatic clipboard sync: the device sends its clipboard only when
     // the PC asks or the user presses copy (Phase 2 wires it up).
-    cmd.push_str(if o.control {
-        " control=true clipboard_autosync=false"
+    if o.control {
+        cmd.push_str(" control=true clipboard_autosync=false");
+        if o.stay_awake {
+            cmd.push_str(" stay_awake=true");
+        }
+        if o.show_touches {
+            cmd.push_str(" show_touches=true");
+        }
+        if o.power_off_on_close {
+            cmd.push_str(" power_off_on_close=true");
+        }
     } else {
-        " control=false"
-    });
+        cmd.push_str(" control=false");
+    }
     if tunnel_forward {
         cmd.push_str(" tunnel_forward=true");
     }
@@ -894,12 +915,41 @@ mod tests {
                 codec: "h264",
                 audio: false,
                 control: true,
+                ..Options::default()
             },
         );
         assert!(
             fwd.ends_with(" audio=false control=true clipboard_autosync=false tunnel_forward=true"),
             "{fwd}"
         );
+
+        let full_behav = server_command(
+            2,
+            false,
+            &Options {
+                stay_awake: true,
+                show_touches: true,
+                power_off_on_close: true,
+                ..Options::default()
+            },
+        );
+        assert!(full_behav.contains(" stay_awake=true show_touches=true power_off_on_close=true"));
+
+        let read_only = server_command(
+            3,
+            false,
+            &Options {
+                control: false,
+                stay_awake: true,
+                show_touches: true,
+                power_off_on_close: true,
+                ..Options::default()
+            },
+        );
+        assert!(read_only.contains(" control=false"));
+        assert!(!read_only.contains("stay_awake"));
+        assert!(!read_only.contains("show_touches"));
+        assert!(!read_only.contains("power_off_on_close"));
     }
 
     #[test]

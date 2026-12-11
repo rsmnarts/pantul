@@ -212,8 +212,107 @@ impl AdbClient {
 
     /// The phone's Wi-Fi IPv4 address, `None` when it is not on Wi-Fi.
     pub fn wifi_address(&self, serial: &Serial) -> Result<Option<String>, AdbError> {
-        let out = self.shell(serial, "ip -f inet addr show wlan0", 16 * 1024)?;
+        let out = self.shell(
+            serial,
+            "ip -f inet addr show wlan0 2>/dev/null; ip -f inet addr show wlan1 2>/dev/null",
+            16 * 1024,
+        )?;
         Ok(wlan_ip(&String::from_utf8_lossy(&out)))
+    }
+
+    /// `adb disconnect host:port`.
+    pub fn disconnect_device(&self, host: &str, port: u16) -> Result<String, AdbError> {
+        let out = self.host_query(&format!("host:disconnect:{host}:{port}"))?;
+        Ok(String::from_utf8_lossy(&out).trim().to_string())
+    }
+
+    /// Switches a USB-attached Android device to TCP/IP (`adb tcpip 5555`) and
+    /// connects to its `wlan0` address. If wireless debugging or `:5555` is
+    /// already listening on that IP, connects directly without restarting `adbd`.
+    pub fn switch_usb_to_wifi(&self, serial: &Serial) -> Result<(String, u16), String> {
+        let ip = self
+            .wifi_address(serial)
+            .map_err(|e| format!("read phone Wi-Fi IP: {e}"))?
+            .ok_or_else(|| "phone is not connected to Wi-Fi (no wlan0 IPv4)".to_string())?;
+
+        // 1. If Android 11+ Wireless Debugging is already advertising a TLS
+        //    connect port on the same LAN IP, link to it with zero adbd restart.
+        if let Ok(mdns) = self.mdns_services() {
+            if let Some(svc) = find_connect(&mdns, &ip) {
+                if let Ok(Reply::Ok(_)) =
+                    self.connect_device_with(&svc.host, svc.port, std::time::Duration::from_secs(2))
+                {
+                    return Ok((svc.host.clone(), svc.port));
+                }
+            }
+        }
+
+        // 2. If adbd is already listening on :5555 from an earlier session,
+        //    connect immediately without resetting USB transport.
+        if let Ok(Reply::Ok(_)) =
+            self.connect_device_with(&ip, TCPIP_PORT, std::time::Duration::from_millis(1200))
+        {
+            return Ok((ip, TCPIP_PORT));
+        }
+
+        // 3. Otherwise arm TCP/IP mode on :5555 and connect once adbd restarts.
+        let _ = self
+            .tcpip(serial, TCPIP_PORT)
+            .map_err(|e| format!("adb tcpip {}: {e}", TCPIP_PORT))?;
+        for attempt in 0..5 {
+            std::thread::sleep(std::time::Duration::from_millis(if attempt == 0 {
+                350
+            } else {
+                500
+            }));
+            if let Ok(Reply::Ok(_)) =
+                self.connect_device_with(&ip, TCPIP_PORT, std::time::Duration::from_secs(3))
+            {
+                return Ok((ip, TCPIP_PORT));
+            }
+        }
+        Err(format!(
+            "enabled TCP/IP on {ip}:{TCPIP_PORT}, but connection timed out (ensure PC and phone share the same Wi-Fi)"
+        ))
+    }
+
+    /// Captures a binary PNG screenshot directly over ADB (`exec:screencap -p`)
+    /// without opening a mirror window.
+    pub fn take_screenshot_png(&self, serial: &Serial) -> Result<Vec<u8>, String> {
+        const MAX_PNG: u64 = 24 * 1024 * 1024;
+        const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+
+        let s = self
+            .open_service(serial, "exec:screencap -p")
+            .or_else(|_| self.open_service(serial, "shell:screencap -p"))
+            .map_err(|e| format!("adb screencap: {e}"))?;
+        let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(12)));
+        let mut buf = Vec::new();
+        s.take(MAX_PNG)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("read screencap: {e}"))?;
+        if let Some(start) = buf.windows(PNG_SIG.len()).position(|w| w == PNG_SIG) {
+            return Ok(buf[start..].to_vec());
+        }
+        Err("device did not return a valid PNG image".into())
+    }
+}
+
+/// Best-effort local LAN IPv4 address of this desktop (uses a non-sending UDP
+/// route lookup, so zero packets leave the machine).
+pub fn host_lan_ip() -> Option<String> {
+    if let Ok(interfaces) = if_addrs_via_udp() {
+        return Some(interfaces);
+    }
+    None
+}
+
+fn if_addrs_via_udp() -> Result<String, std::io::Error> {
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0")?;
+    sock.connect("8.8.8.8:80")?;
+    match sock.local_addr()?.ip() {
+        std::net::IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_unspecified() => Ok(ip.to_string()),
+        _ => Err(std::io::Error::other("no LAN IPv4")),
     }
 }
 

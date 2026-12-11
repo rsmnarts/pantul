@@ -16,14 +16,16 @@ use crate::sink::SharedBuffer;
 
 pub fn create(buffer: SharedBuffer) -> Result<Box<dyn crate::sink::AudioSink>, String> {
     let stop = Arc::new(AtomicBool::new(false));
+    let muted = Arc::new(AtomicBool::new(false));
     let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
     let stop_worker = stop.clone();
+    let muted_worker = muted.clone();
     let worker = std::thread::Builder::new()
         .name("audio-device".into())
         .spawn(move || {
             // The stream is built, played and dropped on this one thread;
             // cpal streams are not Send.
-            let stream = build_stream(&buffer);
+            let stream = build_stream(&buffer, &muted_worker);
             if tx
                 .send(stream.as_ref().map(|_| ()).map_err(|e| e.clone()))
                 .is_err()
@@ -53,10 +55,10 @@ pub fn create(buffer: SharedBuffer) -> Result<Box<dyn crate::sink::AudioSink>, S
         let _ = worker;
     }
     result?;
-    Ok(Box::new(CpalSink { stop }))
+    Ok(Box::new(CpalSink { stop, muted }))
 }
 
-fn build_stream(buffer: &SharedBuffer) -> Result<Stream, String> {
+fn build_stream(buffer: &SharedBuffer, muted: &Arc<AtomicBool>) -> Result<Stream, String> {
     let host = cpal::default_host();
     let Some(device) = host.default_output_device() else {
         return Err("no audio output device found".into());
@@ -85,10 +87,16 @@ fn build_stream(buffer: &SharedBuffer) -> Result<Stream, String> {
     let stream = match format {
         SampleFormat::I16 => {
             let buffer = buffer.clone();
+            let muted = muted.clone();
             device
                 .build_output_stream(
                     &cfg,
-                    move |out: &mut [i16], _| fill(out, &buffer),
+                    move |out: &mut [i16], _| {
+                        fill(out, &buffer);
+                        if muted.load(Relaxed) {
+                            out.fill(0);
+                        }
+                    },
                     err_fn,
                     None,
                 )
@@ -96,14 +104,19 @@ fn build_stream(buffer: &SharedBuffer) -> Result<Stream, String> {
         }
         SampleFormat::F32 => {
             let buffer = buffer.clone();
+            let muted = muted.clone();
             device
                 .build_output_stream(
                     &cfg,
                     move |out: &mut [f32], _| {
                         let mut s16 = vec![0i16; out.len()];
                         fill(&mut s16, &buffer);
-                        for (o, s) in out.iter_mut().zip(s16) {
-                            *o = f32::from(s) / 32768.0;
+                        if muted.load(Relaxed) {
+                            out.fill(0.0);
+                        } else {
+                            for (o, s) in out.iter_mut().zip(s16) {
+                                *o = f32::from(s) / 32768.0;
+                            }
                         }
                     },
                     err_fn,
@@ -132,6 +145,7 @@ fn fill(out: &mut [i16], buffer: &Arc<Mutex<JitterBuffer>>) {
 /// A handle to the running output stream.
 struct CpalSink {
     stop: Arc<AtomicBool>,
+    muted: Arc<AtomicBool>,
 }
 
 impl crate::sink::AudioSink for CpalSink {
@@ -147,5 +161,13 @@ impl crate::sink::AudioSink for CpalSink {
 
     fn halt(&mut self) {
         self.stop.store(true, Relaxed);
+    }
+
+    fn set_muted(&self, muted: bool) {
+        self.muted.store(muted, Relaxed);
+    }
+
+    fn is_muted(&self) -> bool {
+        self.muted.load(Relaxed)
     }
 }

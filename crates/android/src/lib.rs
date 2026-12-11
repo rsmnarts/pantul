@@ -17,9 +17,9 @@ pub mod scrcpy;
 pub mod session;
 pub mod wireless;
 
-pub use autoconnect::{auto_connect, Outcome};
+pub use autoconnect::{auto_connect, auto_connect_with_busy, Outcome};
 pub use client::{AdbClient, AdbError, Serial, ServerStatus};
-pub use connect::{plan, should_arm_wireless, Help, Next};
+pub use connect::{plan, should_arm_wireless, usb_wireless_candidates, Help, Next};
 pub use devices::{AdbDevice, Connection, DeviceState};
 pub use remember::{Endpoint, Remembered};
 pub use session::AndroidSession;
